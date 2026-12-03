@@ -40,19 +40,24 @@
       Copy the address Resideo redirects you to. It starts
       <code>com.resideo.firstalert://</code>
       <div class="alert alert-warning small mt-2 mb-2">
-        The page will fail to load and say something like &ldquo;cannot open the
-        address&rdquo;. <strong>That is expected</strong> and means sign-in worked.
-        The address is what you need, not the page.
+        <strong>The browser will appear to do nothing</strong> when you submit your
+        password, or will show an error. That is what success looks like: the
+        address cannot be opened by a browser, only by the Resideo app.
       </div>
       <div class="text-muted small">
-        If Resideo offers &ldquo;Email me a code&rdquo; instead of a password, that
-        works too and ends at the same address.
+        It is <strong>not</strong> in the address bar. To read it, in Chrome:
+        <ol class="pl-3 mt-1 mb-1">
+          <li>Open developer tools (Option-Command-I) before signing in, and
+              select Network.</li>
+          <li>Tick <strong>Preserve log</strong>.</li>
+          <li>Sign in. Find the row named <code>resume</code>, in red.</li>
+          <li>Open it, and under Response Headers copy the whole
+              <code>Location</code> value.</li>
+        </ol>
       </div>
-      <div class="text-muted small mt-2">
-        It may not be in the address bar. If it is not, open your browser's
-        developer tools before signing in and look there: Safari and Chrome log it
-        in the Console as a failed launch, and the Network tab shows it as the
-        <code>Location</code> of the last redirect.
+      <div class="text-muted small">
+        Chrome is worth using here. Safari and Firefox complete the sign-in too,
+        but can abandon it silently if they offer a passkey first.
       </div>
     </li>
 
