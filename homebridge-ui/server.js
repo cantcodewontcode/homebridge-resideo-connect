@@ -10,6 +10,7 @@
 const { HomebridgePluginUiServer, RequestError } = require('@homebridge/plugin-ui-utils');
 
 const { createPkcePair, extractCode, PasteError } = require('../dist/auth/pkce.js');
+const { LoginError, passwordLogin } = require('../dist/auth/login.js');
 const { TokenStore } = require('../dist/auth/store.js');
 const { NeedsReauthError, TokenManager } = require('../dist/auth/tokens.js');
 
@@ -38,6 +39,7 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
     this.tokens = new TokenManager(this.store, log);
 
     this.onRequest('/status', () => this.status());
+    this.onRequest('/sign-in', (payload) => this.signIn(payload));
     this.onRequest('/authorize-url', () => this.authorizeUrl());
     this.onRequest('/finish', (payload) => this.finish(payload));
     this.onRequest('/sign-out', () => this.signOut());
@@ -51,6 +53,34 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
       signedIn: this.store.read() !== undefined,
       awaitingPaste: pending !== null,
     };
+  }
+
+  /**
+   * Email and password, exchanged for a token here and never written anywhere.
+   * `blocked` tells the page to stop offering this path and open the paste one.
+   */
+  async signIn(payload) {
+    const email = typeof payload?.email === 'string' ? payload.email : '';
+    const password = typeof payload?.password === 'string' ? payload.password : '';
+
+    let result;
+    try {
+      result = await passwordLogin(email, password);
+    } catch (error) {
+      if (error instanceof LoginError) {
+        throw new RequestError(error.message, { blocked: error.blocked === true });
+      }
+      throw error;
+    }
+
+    try {
+      await this.tokens.exchangeCode(result.code, result.verifier);
+    } catch (error) {
+      throw new RequestError(`Could not complete sign-in: ${error.message}`);
+    }
+
+    pending = null;
+    return { signedIn: true };
   }
 
   authorizeUrl() {

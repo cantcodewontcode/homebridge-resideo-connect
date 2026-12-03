@@ -41,3 +41,13 @@ export const WRITE_CHANNEL_ID = 'ds-notification-service';
 // Token file in the Homebridge storage directory. 0644 like every other
 // Homebridge-managed file - see the credentials note in CLAUDE.md.
 export const TOKEN_FILENAME = 'resideo-connect-tokens.json';
+
+// Auth0's own browser-side telemetry header, sent only on the username/password
+// POST. The classic Universal Login page sends this value, not the app's; the
+// endpoint behaves differently without it.
+export const AUTH0_CLIENT_BROWSER = 'eyJuYW1lIjoiYXV0aDAuanMtdWxwIiwidmVyc2lvbiI6IjkuMTMuMiJ9';
+
+// Required fields on the username/password POST. The connection is the Auth0
+// database name; a wrong value is rejected rather than defaulted.
+export const AUTH0_TENANT = 'resideo-prod';
+export const AUTH0_CONNECTION = 'Username-Password-Authentication';
