@@ -3,6 +3,7 @@ import {
   APIM_SUBSCRIPTION_KEY,
   APP_USER_AGENT,
   SIGNALR_NEGOTIATE_PATH,
+  WRITE_CHANNEL_ID,
 } from '../constants';
 import type { Logger } from '../logger';
 import { NeedsReauthError, type TokenManager } from '../auth/tokens';
@@ -164,6 +165,61 @@ export class ResideoClient {
 
     const wss = base.replace('https://', 'wss://');
     return `${wss}&id=${encodeURIComponent(token)}&access_token=${encodeURIComponent(azureJwt)}`;
+  }
+
+  // --- writes -----------------------------------------------------------
+
+  /**
+   * Send one write command. Returns the TransactionId from the 202.
+   *
+   * A 202 is an acknowledgement, NOT confirmation the change took: a partial body
+   * returns 202 and is silently ignored. The caller must read the state back. The
+   * ChannelId every body requires is added here, so no caller can forget it, but
+   * the guard against a value-less body lives in the command builders - by the time
+   * a body reaches here it is already known to carry its values.
+   */
+  async put(mac: string, command: string, body: Record<string, unknown>): Promise<string | undefined> {
+    const payload = JSON.stringify({ ...body, ChannelId: WRITE_CHANNEL_ID });
+    const path = `/v1/devices/thermostats/${mac}/${command}`;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await this.tokens.accessToken(attempt > 0);
+      let response: Response;
+      try {
+        response = await fetch(`${this.baseUrl}${path}`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Ocp-Apim-Subscription-Key': APIM_SUBSCRIPTION_KEY,
+            'User-Agent': APP_USER_AGENT,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: payload,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (error) {
+        throw new Error(`${command}: ${(error as Error).message}`);
+      }
+
+      if (response.status === 401 && attempt === 0) {
+        continue;
+      }
+      if (response.status === 202) {
+        const ack = (await response.json().catch(() => ({}))) as { TransactionId?: string };
+        return ack.TransactionId;
+      }
+      if (response.status === 400) {
+        // The body names the offending field. A write body carries no user data.
+        const detail = await response.text().catch(() => '');
+        throw new Error(`${command}: HTTP 400. ${detail.slice(0, 300)}`);
+      }
+      if (response.status === 503) {
+        throw new ServiceUnavailableError(`${command}: HTTP 503. Resideo may be down, or the API may have moved.`);
+      }
+      throw new Error(`${command}: HTTP ${response.status}.`);
+    }
+    throw new NeedsReauthError('Resideo kept rejecting the access token. Authorize again in the plugin settings.');
   }
 
   // --- transport --------------------------------------------------------

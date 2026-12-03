@@ -9,3 +9,17 @@ export const POLL_FLOOR_SECONDS = 300;
 
 // start of Honeywell's own "Medium" air quality band.
 export const CO2_ABNORMAL_PPM_DEFAULT = 1000;
+
+// How long to wait after the last HomeKit change before writing, so a slider drag
+// becomes one write at its final value rather than a burst along the way.
+export const WRITE_DEBOUNCE_MS = 1500;
+
+// A 202 is not confirmation the device applied the change (it applies in ~1-10s),
+// so read the state back this long after a write. The stream usually beats this
+// with a push; this covers a disabled stream and a silently-ignored write.
+export const WRITE_READBACK_MS = 8000;
+
+// Every setpoint write establishes a hold - the API cannot change a setpoint
+// without one. TemporaryHold reverts at the next schedule period, so a user's
+// Resideo schedule keeps working and a home with no schedule holds indefinitely.
+export const WRITE_HOLD = 'TemporaryHold' as const;

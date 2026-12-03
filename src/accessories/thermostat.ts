@@ -13,11 +13,23 @@ import {
   currentStateFromOperationMode,
   fahrenheitToCelsius,
   measurementValue,
+  respectDeadband,
+  setpointToWholeFahrenheit,
+  systemSwitchFromTargetState,
+  TargetHeatingCoolingState,
   targetStateFromSystemSwitch,
   targetTemperatureCelsius,
   validTargetStates,
 } from '../mapping';
+import {
+  type Command,
+  coolSetpoint,
+  heatSetpoint,
+  type SystemSwitchValue,
+  systemSwitch,
+} from '../api/commands';
 import type { ResideoConnectPlatform } from '../platform';
+import { WRITE_DEBOUNCE_MS, WRITE_HOLD } from '../settings';
 
 export interface ThermostatSnapshot {
   device: DiscoveredDevice;
@@ -75,25 +87,25 @@ export class ThermostatAccessory {
     this.thermostat.getCharacteristic(Characteristic.TargetHeatingCoolingState)
       .onGet(() => this.read(() =>
         targetStateFromSystemSwitch(this.snapshot.shadow.SystemSwitch)))
-      .onSet(() => this.refuseWrite('mode'));
+      .onSet((value) => this.onSetMode(value as number));
 
     this.thermostat.getCharacteristic(Characteristic.TargetTemperature)
       .onGet(() => this.read(() => this.currentTargetCelsius()))
-      .onSet(() => this.refuseWrite('setpoint'));
+      .onSet((value) => this.onSetTargetTemperature(value as number));
 
     this.thermostat.getCharacteristic(Characteristic.HeatingThresholdTemperature)
       .onGet(() => this.read(() => {
         const f = this.snapshot.shadow.Setpoint?.HeatSetpoint;
         return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
       }))
-      .onSet(() => this.refuseWrite('heating threshold'));
+      .onSet((value) => this.onSetHeating(value as number));
 
     this.thermostat.getCharacteristic(Characteristic.CoolingThresholdTemperature)
       .onGet(() => this.read(() => {
         const f = this.snapshot.shadow.Setpoint?.CoolSetpoint;
         return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
       }))
-      .onSet(() => this.refuseWrite('cooling threshold'));
+      .onSet((value) => this.onSetCooling(value as number));
 
     this.thermostat.getCharacteristic(Characteristic.TemperatureDisplayUnits)
       .onGet(() => (this.snapshot.configuration.TemperatureUnits === 'C'
@@ -102,17 +114,134 @@ export class ThermostatAccessory {
   }
 
   /**
-   * Stage 1 is read-only. A write is refused rather than accepted-and-ignored,
-   * so HomeKit reverts the control instead of showing a value the house is not
-   * actually at. Stage 3 replaces this with the real command path.
+   * In read-only mode a write is refused rather than accepted-and-ignored, so
+   * HomeKit reverts the control to the real value instead of showing one the house
+   * is not at.
    */
   private refuseWrite(what: string): never {
-    this.platform.log.warn(
-      `Ignored a ${what} change: this version of the plugin cannot control the thermostat yet.`,
-    );
+    this.platform.log.warn(`Ignored a ${what} change: read-only mode is on.`);
     throw new this.platform.api.hap.HapStatusError(
       this.platform.api.hap.HAPStatus.READ_ONLY_CHARACTERISTIC,
     );
+  }
+
+  // --- writes ------------------------------------------------------------
+
+  // The desired state accumulated from HomeKit, flushed as one write after the
+  // drag settles. Kept in whole °F, because that is what the device takes and what
+  // "did this actually change" is judged in.
+  private pending: { mode?: number; heatF?: number; coolF?: number } = {};
+  private writeTimer?: NodeJS.Timeout;
+
+  private onSetMode(state: number): void {
+    if (this.platform.settings.readOnly) {
+      this.refuseWrite('mode');
+    }
+    this.pending.mode = state;
+    this.scheduleWrite();
+  }
+
+  private onSetTargetTemperature(celsius: number): void {
+    if (this.platform.settings.readOnly) {
+      this.refuseWrite('setpoint');
+    }
+    // TargetTemperature is the single-setpoint control, meaningful only in Heat or
+    // Cool. In Auto the two threshold characteristics are the control, so a
+    // TargetTemperature write there is ignored and the next read reverts it.
+    const mode = this.pending.mode ?? targetStateFromSystemSwitch(this.snapshot.shadow.SystemSwitch);
+    if (mode === TargetHeatingCoolingState.HEAT) {
+      this.pending.heatF = setpointToWholeFahrenheit(celsius);
+      this.scheduleWrite();
+    } else if (mode === TargetHeatingCoolingState.COOL) {
+      this.pending.coolF = setpointToWholeFahrenheit(celsius);
+      this.scheduleWrite();
+    }
+  }
+
+  private onSetHeating(celsius: number): void {
+    if (this.platform.settings.readOnly) {
+      this.refuseWrite('heating threshold');
+    }
+    this.pending.heatF = setpointToWholeFahrenheit(celsius);
+    this.scheduleWrite();
+  }
+
+  private onSetCooling(celsius: number): void {
+    if (this.platform.settings.readOnly) {
+      this.refuseWrite('cooling threshold');
+    }
+    this.pending.coolF = setpointToWholeFahrenheit(celsius);
+    this.scheduleWrite();
+  }
+
+  private scheduleWrite(): void {
+    if (this.writeTimer) {
+      clearTimeout(this.writeTimer);
+    }
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = undefined;
+      void this.flushWrite();
+    }, WRITE_DEBOUNCE_MS);
+    this.writeTimer.unref?.();
+  }
+
+  /**
+   * Turn the accumulated desired state into the fewest commands that will realise
+   * it, and only for what actually changed - which is also what keeps a setpoint
+   * write from disturbing the mode, so an existing Emergency Heat survives.
+   */
+  private async flushWrite(): Promise<void> {
+    const pending = this.pending;
+    this.pending = {};
+    const { shadow, configuration, device } = this.snapshot;
+    const commands: Command[] = [];
+
+    if (pending.mode !== undefined) {
+      const value = systemSwitchFromTargetState(pending.mode) as SystemSwitchValue;
+      const capable = configuration.SystemSwitchCapabilities?.includes(value) ?? true;
+      if (capable && value !== shadow.SystemSwitch) {
+        commands.push(systemSwitch(value));
+      }
+    }
+
+    // Setpoints, holding the Auto deadband. In Auto, moving one side may have to
+    // push the other to keep heat <= cool - deadband; that is the "both sides
+    // written" case, and only the side that genuinely moves is sent.
+    const effectiveMode = pending.mode ?? targetStateFromSystemSwitch(shadow.SystemSwitch);
+    let { heatF, coolF } = pending;
+
+    if (effectiveMode === TargetHeatingCoolingState.AUTO && (heatF !== undefined || coolF !== undefined)) {
+      const deadbandF = typeof configuration.SetpointDeadband === 'number' ? configuration.SetpointDeadband : 0;
+      const curHeat = shadow.Setpoint?.HeatSetpoint;
+      const curCool = shadow.Setpoint?.CoolSetpoint;
+      const h = heatF ?? (typeof curHeat === 'number' ? curHeat : undefined);
+      const c = coolF ?? (typeof curCool === 'number' ? curCool : undefined);
+      if (h !== undefined && c !== undefined) {
+        const adjusted = respectDeadband(h, c, deadbandF, heatF !== undefined ? 'heat' : 'cool');
+        heatF = adjusted.heatF;
+        coolF = adjusted.coolF;
+      }
+    }
+
+    if (heatF !== undefined && heatF !== shadow.Setpoint?.HeatSetpoint) {
+      commands.push(heatSetpoint(heatF, WRITE_HOLD));
+    }
+    if (coolF !== undefined && coolF !== shadow.Setpoint?.CoolSetpoint) {
+      commands.push(coolSetpoint(coolF, WRITE_HOLD));
+    }
+
+    if (commands.length === 0) {
+      return;
+    }
+
+    try {
+      await this.platform.writeThermostat(device.mac, commands);
+    } catch (error) {
+      this.platform.log.error(`Could not update ${device.name}: ${(error as Error).message}`);
+      // Pull the real state back so HomeKit does not keep showing a change that
+      // did not take.
+      this.platform.requestRefresh(device.mac);
+    }
   }
 
   /** Offline means No Response in HomeKit, not the last value presented as current. */

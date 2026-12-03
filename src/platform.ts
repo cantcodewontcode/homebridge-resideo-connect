@@ -9,6 +9,7 @@ import type {
 } from 'homebridge';
 
 import { ResideoClient, ServiceUnavailableError } from './api/client';
+import type { Command } from './api/commands';
 import { StreamClient } from './api/stream';
 import type {
   DiscoveredDevice,
@@ -26,6 +27,7 @@ import {
   PLATFORM_NAME,
   PLUGIN_NAME,
   POLL_FLOOR_SECONDS,
+  WRITE_READBACK_MS,
 } from './settings';
 
 export interface ResideoConnectConfig extends PlatformConfig {
@@ -200,6 +202,11 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       await this.poll();
       return;
     }
+    await this.refreshDevice(device);
+  }
+
+  /** Re-read one device, updating its accessories. Serialised against other reads. */
+  private async refreshDevice(device: DiscoveredDevice): Promise<void> {
     if (this.syncing) {
       return; // a read is already running; it will carry the change
     }
@@ -210,6 +217,37 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.reportPollError(error, device.name);
     } finally {
       this.syncing = false;
+    }
+  }
+
+  /**
+   * Send write commands for one thermostat, then read the state back.
+   *
+   * Read-only is enforced here as a backstop as well as at the characteristic, so
+   * no path can write while it is on. The read-back matters because a 202 is only
+   * an acknowledgement; the stream usually confirms a real change sooner with a
+   * push, and this covers the rest.
+   */
+  async writeThermostat(mac: string, commands: Command[]): Promise<void> {
+    if (this.settings.readOnly) {
+      throw new Error('Read-only mode is on.');
+    }
+    for (const command of commands) {
+      await this.client.put(mac, command.command, command.body);
+    }
+    const device = this.devices.get(mac);
+    if (device) {
+      setTimeout(() => {
+        void this.refreshDevice(device);
+      }, WRITE_READBACK_MS).unref?.();
+    }
+  }
+
+  /** Ask for a device re-read soon, e.g. to revert HomeKit after a failed write. */
+  requestRefresh(mac: string): void {
+    const device = this.devices.get(mac);
+    if (device) {
+      void this.refreshDevice(device);
     }
   }
 
