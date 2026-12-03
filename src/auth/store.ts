@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { TOKEN_FILENAME } from '../constants';
@@ -38,6 +38,11 @@ export class TokenStore {
       // A corrupt file is the same situation as no file: the user re-authorizes.
       return undefined;
     }
+  }
+
+  /** Sign out. Removing the token is the whole of it - there is nothing to revoke. */
+  clear(): void {
+    rmSync(this.path, { force: true });
   }
 
   write(refreshToken: string): void {

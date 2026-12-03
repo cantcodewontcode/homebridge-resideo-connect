@@ -1,5 +1,3 @@
-import type { Logging } from 'homebridge';
-
 import {
   AUTH0_BASE,
   AUTH0_CLIENT_HEADER,
@@ -7,6 +5,7 @@ import {
   AUTH0_REDIRECT_URI,
   AUTH0_TOKEN_USER_AGENT,
 } from '../constants';
+import type { Logger } from '../logger';
 import type { TokenStore } from './store';
 
 // Refresh this far before expiry, so a request already in flight never carries a
@@ -44,7 +43,7 @@ export class TokenManager {
 
   constructor(
     private readonly store: TokenStore,
-    private readonly log: Logging,
+    private readonly log: Logger,
   ) {}
 
   get authorized(): boolean {

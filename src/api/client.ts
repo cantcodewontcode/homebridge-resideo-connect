@@ -1,10 +1,9 @@
-import type { Logging } from 'homebridge';
-
 import {
   API_BASE_DEFAULT,
   APIM_SUBSCRIPTION_KEY,
   APP_USER_AGENT,
 } from '../constants';
+import type { Logger } from '../logger';
 import { NeedsReauthError, type TokenManager } from '../auth/tokens';
 import type {
   DiscoveredDevice,
@@ -31,7 +30,7 @@ export class ResideoClient {
 
   constructor(
     private readonly tokens: TokenManager,
-    private readonly log: Logging,
+    private readonly log: Logger,
     baseUrl?: string,
   ) {
     this.baseUrl = (baseUrl ?? API_BASE_DEFAULT).replace(/\/+$/, '');

@@ -1,8 +1,8 @@
 {
   "pluginAlias": "ResideoConnect",
   "pluginType": "platform",
+  "customUi": true,
   "singular": false,
-  "headerDisplay": "Sign in under the plugin's own settings page. Your password is entered on Resideo's login page, never here.",
   "schema": {
     "type": "object",
     "properties": {
@@ -55,7 +55,11 @@
       "title": "Advanced",
       "expandable": true,
       "expanded": false,
-      "items": ["readOnly", "pollIntervalSeconds", "baseUrl"]
+      "items": [
+        "readOnly",
+        "pollIntervalSeconds",
+        "baseUrl"
+      ]
     }
   ]
 }

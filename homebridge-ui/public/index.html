@@ -1,0 +1,112 @@
+<div id="status" class="mb-3"></div>
+
+<div id="steps" style="display: none;">
+  <ol class="pl-3 mb-2">
+    <li class="mb-3">
+      <button type="button" id="open" class="btn btn-primary btn-sm">Open Resideo sign-in</button>
+      <div class="text-muted small mt-2">
+        Opens in a new tab. Sign in with your Resideo Connect account.
+      </div>
+    </li>
+
+    <li class="mb-3">
+      Copy the whole address from your browser's address bar.
+      <div class="alert alert-warning small mt-2 mb-0">
+        After you sign in, the page will fail to load and show an error like
+        &ldquo;cannot open the address&rdquo;. <strong>That is expected</strong> and
+        means it worked. The address is what you need, not the page.
+      </div>
+    </li>
+
+    <li class="mb-2">
+      Paste it here.
+      <textarea id="pasted" class="form-control mt-2" rows="3"
+                placeholder="com.resideo.firstalert://..." spellcheck="false"></textarea>
+      <button type="button" id="finish" class="btn btn-primary btn-sm mt-2">Finish sign-in</button>
+    </li>
+  </ol>
+</div>
+
+<div id="error" class="alert alert-danger" style="display: none;"></div>
+
+<script>
+  (async () => {
+    const el = (id) => document.getElementById(id);
+
+    const showError = (message) => {
+      el('error').textContent = message;
+      el('error').style.display = message ? 'block' : 'none';
+    };
+
+    const render = (state) => {
+      if (state.signedIn) {
+        el('status').innerHTML =
+          '<div class="alert alert-success mb-2">Signed in to Resideo Connect.</div>'
+          + '<div class="text-muted small mb-2">Restart Homebridge to pick up your devices.</div>'
+          + '<button type="button" id="signout" class="btn btn-secondary btn-sm">Sign out</button>';
+        el('steps').style.display = 'none';
+        el('signout').addEventListener('click', async () => {
+          homebridge.showSpinner();
+          try {
+            render(await homebridge.request('/sign-out'));
+            showError('');
+          } catch (error) {
+            showError(error.message);
+          } finally {
+            homebridge.hideSpinner();
+          }
+        });
+        return;
+      }
+
+      el('status').innerHTML =
+        '<div class="alert alert-info mb-0">Not signed in. Your password is typed on'
+        + ' Resideo\'s own page, never here.</div>';
+      el('steps').style.display = 'block';
+    };
+
+    el('open').addEventListener('click', async () => {
+      homebridge.showSpinner();
+      try {
+        const { url } = await homebridge.request('/authorize-url');
+        window.open(url, '_blank', 'noopener');
+        showError('');
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        homebridge.hideSpinner();
+      }
+    });
+
+    el('finish').addEventListener('click', async () => {
+      const pasted = el('pasted').value;
+      if (!pasted.trim()) {
+        showError('Paste the address from your browser first.');
+        return;
+      }
+      homebridge.showSpinner();
+      try {
+        render(await homebridge.request('/finish', { pasted }));
+        el('pasted').value = '';
+        showError('');
+        homebridge.toast.success('Signed in to Resideo Connect.');
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        homebridge.hideSpinner();
+      }
+    });
+
+    homebridge.showSpinner();
+    try {
+      render(await homebridge.request('/status'));
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      homebridge.hideSpinner();
+    }
+
+    // the generated settings form still belongs below this panel
+    homebridge.showSchemaForm();
+  })();
+</script>
