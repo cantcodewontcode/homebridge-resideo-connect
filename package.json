@@ -1,7 +1,7 @@
 {
   "name": "homebridge-resideo-connect",
   "displayName": "Resideo Connect",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Honeywell Home and Resideo thermostats and room sensors in HomeKit, through the Resideo Connect cloud.",
   "license": "Apache-2.0",
   "author": "Bill Spry",
