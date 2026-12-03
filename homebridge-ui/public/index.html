@@ -37,27 +37,6 @@
 
 <div id="customize" class="mb-3" style="display: none;"></div>
 
-<div id="signin" style="display: none;">
-  <p class="small mb-2">
-    Password sign-in. Resideo's current sign-in page usually refuses this, in which
-    case the browser steps open automatically.
-  </p>
-  <div class="form-group mb-2">
-    <label for="email" class="small mb-1">Resideo Connect email</label>
-    <input type="email" id="email" class="form-control form-control-sm"
-           autocomplete="username" spellcheck="false">
-  </div>
-  <div class="form-group mb-2">
-    <label for="password" class="small mb-1">Password</label>
-    <input type="password" id="password" class="form-control form-control-sm"
-           autocomplete="current-password">
-  </div>
-  <button type="button" id="submit" class="btn btn-primary btn-sm">Sign in</button>
-  <div class="text-muted small mt-2">
-    Your password is sent to Resideo to get an access token. It is not saved.
-  </div>
-</div>
-
 <div id="steps" style="display: none;">
   <ol class="pl-3 mb-2">
     <li class="mb-3">
@@ -98,9 +77,6 @@
     <a href="#" id="restart">start a fresh attempt</a> rather than reloading or
     going back.
   </div>
-  <div class="text-muted small mt-2">
-    <a href="#" id="toggle">Sign in with a password instead</a>
-  </div>
 </div>
 
 <div id="error" class="alert alert-danger" style="display: none;"></div>
@@ -140,10 +116,7 @@
           '<div class="alert alert-success mb-2">Signed in to Resideo Connect.</div>'
           + '<div class="text-muted small mb-2">Restart Homebridge to pick up your devices.</div>'
           + '<button type="button" id="signout" class="btn btn-secondary btn-sm">Sign out</button>';
-        el('signin').style.display = 'none';
         el('steps').style.display = 'none';
-        el('password').value = '';
-        el('toggle').style.display = 'inline';
         el('signout').addEventListener('click', async () => {
           homebridge.showSpinner();
           try {
@@ -163,46 +136,6 @@
       el('status').innerHTML = '<div class="alert alert-info mb-0">Not signed in.</div>';
       await showSteps();
     };
-
-    el('toggle').addEventListener('click', (event) => {
-      event.preventDefault();
-      el('signin').style.display = 'block';
-      el('toggle').style.display = 'none';
-      el('email').focus();
-    });
-
-    el('submit').addEventListener('click', async () => {
-      const email = el('email').value;
-      const password = el('password').value;
-      if (!email.trim() || !password) {
-        showError('Enter your Resideo Connect email and password.');
-        return;
-      }
-      homebridge.showSpinner();
-      try {
-        await render(await homebridge.request('/sign-in', { email, password }));
-        showError('');
-        homebridge.toast.success('Signed in to Resideo Connect.');
-      } catch (error) {
-        showError(error.message);
-        // A blocked failure cannot be retried here at any price - a captcha, a
-        // lockout, a second factor - so open the browser steps rather than
-        // leaving the user pressing a button that will keep failing.
-        if (error.error && error.error.blocked) {
-          el('password').value = '';
-          el('signin').style.display = 'none';
-          el('toggle').style.display = 'inline';
-        }
-      } finally {
-        homebridge.hideSpinner();
-      }
-    });
-
-    el('password').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        el('submit').click();
-      }
-    });
 
     el('restart').addEventListener('click', async (event) => {
       event.preventDefault();

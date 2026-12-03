@@ -69,7 +69,7 @@ Resideo has no public developer API for Resideo Connect, so the plugin signs in 
 5. Paste it into the box in the plugin settings and click **Finish sign-in**.
 6. Restart Homebridge to pick up your devices.
 
-Your password is never stored. The plugin keeps only the token Resideo returns, in Homebridge's storage folder. A password sign-in option is also offered, but Resideo's current login usually refuses it and falls back to the steps above.
+Your password is never stored, and you never type it into Homebridge — you enter it only on Resideo's own sign-in page. The plugin keeps only the token Resideo returns, in Homebridge's storage folder.
 
 ## Configuration
 
@@ -98,7 +98,7 @@ Advanced settings:
 ## Troubleshooting
 
 * **No devices appear.** Restart Homebridge after signing in — the plugin reads your account at startup.
-* **A new sensor doesn't show in Apple Home.** Apple Home only reads an accessory's services when it is first added. If the plugin begins reporting something new (for example CO2 after a thermostat firmware update), remove the Resideo Connect bridge from the Home app and add it back to see it.
+* **A new sensor doesn't show in Apple Home.** Apple Home only reads an accessory's services when it is first added. If the plugin begins reporting something new (for example CO2 after a thermostat firmware update), disable that device in the plugin settings and restart Homebridge, then re-enable it and restart — this re-registers just that one accessory so Apple Home reads it afresh, without disturbing your other devices. If it still doesn't appear, remove and re-add the Resideo Connect bridge in the Home app.
 * **Signed out unexpectedly.** Open the plugin settings and sign in again.
 
 ## Parting thoughts
