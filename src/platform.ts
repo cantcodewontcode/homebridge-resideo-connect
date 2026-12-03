@@ -9,10 +9,21 @@ import type {
 } from 'homebridge';
 
 import { ResideoClient, ServiceUnavailableError } from './api/client';
+import type {
+  DiscoveredDevice,
+  Room,
+  RoomAccessory,
+  ThermostatConfiguration,
+  ThermostatShadow,
+} from './api/types';
+import { RoomSensorAccessory } from './accessories/roomSensor';
+import { ThermostatAccessory } from './accessories/thermostat';
 import { TokenStore } from './auth/store';
 import { NeedsReauthError, TokenManager } from './auth/tokens';
 import {
   CO2_ABNORMAL_PPM_DEFAULT,
+  PLATFORM_NAME,
+  PLUGIN_NAME,
   POLL_FLOOR_SECONDS,
 } from './settings';
 
@@ -27,7 +38,7 @@ export interface ResideoConnectConfig extends PlatformConfig {
   baseUrl?: string;
 }
 
-interface Settings {
+export interface Settings {
   readOnly: boolean;
   pollIntervalSeconds: number;
   co2AbnormalPpm: number;
@@ -35,15 +46,18 @@ interface Settings {
   baseUrl?: string;
 }
 
+type Handler = ThermostatAccessory | RoomSensorAccessory;
+
 export class ResideoConnectPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
+  public readonly settings: Settings;
 
   // accessories homebridge restores from its cache, keyed by UUID. populated by
   // configureAccessory() before didFinishLaunching fires.
   private readonly restored = new Map<string, PlatformAccessory>();
+  private readonly handlers = new Map<string, Handler>();
 
-  private readonly settings: Settings;
   private readonly tokens: TokenManager;
   private readonly client: ResideoClient;
 
@@ -65,13 +79,11 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     this.api.on('didFinishLaunching', () => {
       void this.start();
     });
-
     this.api.on('shutdown', () => {
       this.stop();
     });
   }
 
-  // homebridge calls this once per cached accessory, before launch completes.
   // never create services here - only remember the accessory.
   configureAccessory(accessory: PlatformAccessory): void {
     this.restored.set(accessory.UUID, accessory);
@@ -94,13 +106,9 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       baseUrl: config.baseUrl?.trim() || undefined,
     };
 
-    if (settings.readOnly) {
-      this.log.warn('Read-only mode: the plugin will not send any command to the thermostat.');
-    }
     if (settings.baseUrl) {
       this.log.warn(`Using a custom API base URL: ${settings.baseUrl}`);
     }
-
     return settings;
   }
 
@@ -110,46 +118,175 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    await this.refresh();
+    if (this.settings.readOnly) {
+      this.log.info('Read-only mode is on.');
+    }
+    await this.poll();
     this.pollTimer = setInterval(() => {
-      void this.refresh();
+      void this.poll();
     }, this.settings.pollIntervalSeconds * 1000);
-    // do not hold the event loop open on this alone
     this.pollTimer.unref();
   }
 
-  private async refresh(): Promise<void> {
+  private async poll(): Promise<void> {
+    let devices: DiscoveredDevice[];
     try {
-      const devices = await this.client.discover();
-      if (devices.length === 0) {
-        this.log.warn('No thermostats found on this Resideo Connect account.');
-        return;
-      }
-
-      // Never log the /v1/accounts body itself - it carries the account holder's
-      // name and email. Device names and MACs are what the user already sees.
-      for (const device of devices) {
-        const shadow = await this.client.shadow(device.mac);
-        this.log.info(
-          `${device.name} (${device.mac}): ${shadow.Online === false ? 'offline' : 'online'}, `
-          + `mode ${shadow.SystemSwitch ?? 'unknown'}, indoor ${shadow.DisplayedIndoorTemperature ?? '?'}F`,
-        );
-      }
-
-      // accessories are built in the next piece of stage 1, from the shadow,
-      // configuration and rooms payloads. nothing is published yet.
+      devices = await this.client.discover();
     } catch (error) {
-      if (error instanceof NeedsReauthError) {
-        this.log.error(error.message);
-        this.stop();
-        return;
-      }
-      if (error instanceof ServiceUnavailableError) {
-        this.log.warn(error.message);
-        return;
-      }
-      this.log.error(`Poll failed: ${(error as Error).message}`);
+      this.reportPollError(error);
+      return;
     }
+
+    if (devices.length === 0) {
+      this.log.warn('No thermostats found on this Resideo Connect account.');
+      return;
+    }
+
+    const seen = new Set<string>();
+    // A partial failure must not look like a device going away, so pruning only
+    // happens when every device was read successfully.
+    let complete = true;
+
+    for (const device of devices) {
+      try {
+        for (const uuid of await this.syncDevice(device)) {
+          seen.add(uuid);
+        }
+      } catch (error) {
+        complete = false;
+        this.reportPollError(error, device.name);
+      }
+    }
+
+    if (complete) {
+      this.prune(seen);
+    }
+  }
+
+  /**
+   * One device, one set of reads.
+   *
+   * The thermostat and its room sensors come out of the SAME shadow and rooms
+   * payloads. Fetching them per-accessory would double the request count against
+   * an API whose rate limits are unpublished, for no new information.
+   */
+  private async syncDevice(device: DiscoveredDevice): Promise<string[]> {
+    const [shadow, configuration, rooms] = await Promise.all([
+      this.client.shadow(device.mac),
+      this.client.configuration(device.mac),
+      this.client.rooms(device.mac),
+    ]);
+
+    // The thermostat's own sensor lives in the room InbuiltSensorState names,
+    // which is 0 on everything seen so far but is not assumed to be.
+    const inbuiltRoomId = shadow.InbuiltSensorState?.RoomId ?? 0;
+    const ownRoom = (rooms.Rooms ?? []).find((room) => room.Id === inbuiltRoomId);
+    const online = shadow.Online !== false;
+
+    const uuids: string[] = [this.syncThermostat(device, shadow, configuration, ownRoom)];
+    for (const room of rooms.Rooms ?? []) {
+      if (room.Id === inbuiltRoomId) {
+        // that one is the thermostat itself, and it is not a separate accessory
+        continue;
+      }
+      for (const sensor of room.Accessories ?? []) {
+        const uuid = this.syncSensor(room, sensor, online);
+        if (uuid) {
+          uuids.push(uuid);
+        }
+      }
+    }
+    return uuids;
+  }
+
+  private syncThermostat(
+    device: DiscoveredDevice,
+    shadow: ThermostatShadow,
+    configuration: ThermostatConfiguration,
+    ownRoom: Room | undefined,
+  ): string {
+    const snapshot = { device, shadow, configuration, ownRoom };
+    const uuid = this.uuidFor(device.mac);
+    const existing = this.handlers.get(uuid);
+
+    if (existing instanceof ThermostatAccessory) {
+      existing.update(snapshot);
+      return uuid;
+    }
+
+    const accessory = this.adopt(uuid, device.name, { mac: device.mac });
+    this.handlers.set(uuid, new ThermostatAccessory(this, accessory, snapshot));
+    return uuid;
+  }
+
+  private syncSensor(room: Room, sensor: RoomAccessory, online: boolean): string | undefined {
+    const serial = sensor.AccessoryAttribute?.SerialNumber;
+    if (!serial) {
+      // Without a stable key we would have to fall back to a room id, which is
+      // exactly the thing that scrambles on a re-pair. Skip it instead.
+      return undefined;
+    }
+
+    const uuid = this.uuidFor(serial);
+    const snapshot = { room, sensor, online };
+    const existing = this.handlers.get(uuid);
+
+    if (existing instanceof RoomSensorAccessory) {
+      existing.update(snapshot);
+      return uuid;
+    }
+
+    const name = sensor.AccessoryAttribute?.Name ?? room.Name ?? 'Room Sensor';
+    const accessory = this.adopt(uuid, name, { serial });
+    this.handlers.set(uuid, new RoomSensorAccessory(this, accessory, snapshot));
+    return uuid;
+  }
+
+  /** Restore from homebridge's cache if it is there, otherwise register a new one. */
+  private adopt(uuid: string, name: string, context: Record<string, string>): PlatformAccessory {
+    const cached = this.restored.get(uuid);
+    if (cached) {
+      cached.context = { ...cached.context, ...context };
+      this.api.updatePlatformAccessories([cached]);
+      return cached;
+    }
+
+    const accessory = new this.api.platformAccessory(name, uuid);
+    accessory.context = context;
+    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+    this.restored.set(uuid, accessory);
+    this.log.info(`Added ${name}.`);
+    return accessory;
+  }
+
+  private prune(seen: Set<string>): void {
+    for (const [uuid, accessory] of this.restored) {
+      if (seen.has(uuid)) {
+        continue;
+      }
+      this.log.info(`Removing ${accessory.displayName}, which is no longer on the account.`);
+      this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      this.restored.delete(uuid);
+      this.handlers.delete(uuid);
+    }
+  }
+
+  private uuidFor(key: string): string {
+    return this.api.hap.uuid.generate(`${PLUGIN_NAME}:${key}`);
+  }
+
+  private reportPollError(error: unknown, context?: string): void {
+    const where = context ? `${context}: ` : '';
+    if (error instanceof NeedsReauthError) {
+      this.log.error(`${where}${error.message}`);
+      this.stop();
+      return;
+    }
+    if (error instanceof ServiceUnavailableError) {
+      this.log.warn(`${where}${error.message}`);
+      return;
+    }
+    this.log.error(`${where}${(error as Error).message}`);
   }
 
   private stop(): void {

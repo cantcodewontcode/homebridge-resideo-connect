@@ -133,3 +133,81 @@ test('only accessories reporting BatteryStatus get a battery service', () => {
   assert.equal(hasBattery({ IndoorTemperature: 70 }), false);
   assert.equal(hasBattery(undefined), false);
 });
+
+const {
+  respectDeadband,
+  targetTemperatureCelsius,
+  validTargetStates,
+} = require('../dist/mapping.js');
+
+test('valid modes come from the device, not from a model table', () => {
+  assert.deepEqual(
+    validTargetStates(['EmergencyHeat', 'Heat', 'Off', 'Cool', 'Auto']),
+    [
+      TargetHeatingCoolingState.OFF,
+      TargetHeatingCoolingState.HEAT,
+      TargetHeatingCoolingState.COOL,
+      TargetHeatingCoolingState.AUTO,
+    ],
+  );
+  // heat-only equipment must not be offered cooling
+  assert.deepEqual(
+    validTargetStates(['Heat', 'Off']),
+    [TargetHeatingCoolingState.OFF, TargetHeatingCoolingState.HEAT],
+  );
+});
+
+test('EmergencyHeat does not produce a duplicate HEAT', () => {
+  const states = validTargetStates(['Heat', 'EmergencyHeat', 'Off']);
+  assert.equal(new Set(states).size, states.length);
+  assert.equal(states.filter((s) => s === TargetHeatingCoolingState.HEAT).length, 1);
+});
+
+test('OFF is always offered, and unknown capabilities are not invented', () => {
+  assert.ok(validTargetStates(['Heat']).includes(TargetHeatingCoolingState.OFF));
+  assert.deepEqual(
+    validTargetStates(['Heat', 'SomeNewMode']),
+    [TargetHeatingCoolingState.OFF, TargetHeatingCoolingState.HEAT],
+  );
+});
+
+test('no advertised capabilities falls back to all four, not to none', () => {
+  assert.equal(validTargetStates(undefined).length, 4);
+  assert.equal(validTargetStates([]).length, 4);
+});
+
+test('TargetTemperature follows the active mode', () => {
+  const heatC = targetTemperatureCelsius(TargetHeatingCoolingState.HEAT, 70, 78);
+  const coolC = targetTemperatureCelsius(TargetHeatingCoolingState.COOL, 70, 78);
+  assert.equal(Math.round(celsiusToFahrenheit(heatC)), 70);
+  assert.equal(Math.round(celsiusToFahrenheit(coolC)), 78);
+});
+
+test('Auto leaves TargetTemperature alone rather than picking a side', () => {
+  assert.equal(targetTemperatureCelsius(TargetHeatingCoolingState.AUTO, 70, 78), undefined);
+});
+
+test('a missing setpoint yields undefined, never a default temperature', () => {
+  assert.equal(targetTemperatureCelsius(TargetHeatingCoolingState.HEAT, undefined, 78), undefined);
+  assert.equal(targetTemperatureCelsius(TargetHeatingCoolingState.COOL, 70, undefined), undefined);
+});
+
+test('the deadband keeps an Auto pair the right way round', () => {
+  // already fine
+  assert.deepEqual(respectDeadband(68, 76, 2, 'heat'), { heatF: 68, coolF: 76 });
+  // exactly at the gap is acceptable
+  assert.deepEqual(respectDeadband(70, 72, 2, 'heat'), { heatF: 70, coolF: 72 });
+});
+
+test('the deadband pushes the setpoint the user did not touch', () => {
+  // user dragged heat up past cool: heat wins, cool moves
+  assert.deepEqual(respectDeadband(78, 76, 2, 'heat'), { heatF: 78, coolF: 80 });
+  // user dragged cool down past heat: cool wins, heat moves
+  assert.deepEqual(respectDeadband(78, 76, 2, 'cool'), { heatF: 74, coolF: 76 });
+});
+
+test('a zero deadband still forbids an inverted pair', () => {
+  // the S1200 reports SetpointDeadband 0.0, so heat may equal cool but not exceed it
+  assert.deepEqual(respectDeadband(75, 70, 0, 'heat'), { heatF: 75, coolF: 75 });
+  assert.deepEqual(respectDeadband(75, 70, 0, 'cool'), { heatF: 70, coolF: 70 });
+});

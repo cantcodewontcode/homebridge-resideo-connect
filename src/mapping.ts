@@ -166,3 +166,99 @@ export function isLowBattery(status: string | undefined): boolean {
 export function hasBattery(value: AccessoryValue | undefined): boolean {
   return typeof value?.BatteryStatus === 'string';
 }
+
+// --- capability-driven bounds ------------------------------------------------
+
+/**
+ * Which TargetHeatingCoolingState values HomeKit should offer, from the device's
+ * own SystemSwitchCapabilities.
+ *
+ * EmergencyHeat collapses onto HEAT, so a device advertising both yields one HEAT
+ * and not a duplicate. OFF is always included: every thermostat can be off, and a
+ * characteristic with no valid values is worse than a permissive one.
+ */
+export function validTargetStates(capabilities: string[] | undefined): number[] {
+  if (!capabilities || capabilities.length === 0) {
+    // Nothing advertised. Offer the four HomeKit knows rather than guessing narrow.
+    return [
+      TargetHeatingCoolingState.OFF,
+      TargetHeatingCoolingState.HEAT,
+      TargetHeatingCoolingState.COOL,
+      TargetHeatingCoolingState.AUTO,
+    ];
+  }
+
+  const states = new Set<number>([TargetHeatingCoolingState.OFF]);
+  for (const capability of capabilities) {
+    switch (capability) {
+      case 'Heat':
+      case 'EmergencyHeat':
+        states.add(TargetHeatingCoolingState.HEAT);
+        break;
+      case 'Cool':
+        states.add(TargetHeatingCoolingState.COOL);
+        break;
+      case 'Auto':
+        states.add(TargetHeatingCoolingState.AUTO);
+        break;
+      default:
+        // An unrecognized capability is not invented into a HomeKit value.
+        break;
+    }
+  }
+  return [...states].sort((a, b) => a - b);
+}
+
+/**
+ * Which setpoint HomeKit's single TargetTemperature should show, in Celsius.
+ *
+ * In Auto neither one is "the" target - HomeKit uses the two threshold
+ * characteristics instead - so this returns undefined and the caller leaves
+ * TargetTemperature alone rather than picking a side.
+ */
+export function targetTemperatureCelsius(
+  targetState: number,
+  heatSetpointF: number | undefined,
+  coolSetpointF: number | undefined,
+): number | undefined {
+  if (targetState === TargetHeatingCoolingState.HEAT && typeof heatSetpointF === 'number') {
+    return fahrenheitToCelsius(heatSetpointF);
+  }
+  if (targetState === TargetHeatingCoolingState.COOL && typeof coolSetpointF === 'number') {
+    return fahrenheitToCelsius(coolSetpointF);
+  }
+  if (targetState === TargetHeatingCoolingState.OFF) {
+    // Off still needs a plausible value for the characteristic. Heat is the more
+    // useful of the two to show, and in a northern winter it is the live one.
+    if (typeof heatSetpointF === 'number') {
+      return fahrenheitToCelsius(heatSetpointF);
+    }
+    if (typeof coolSetpointF === 'number') {
+      return fahrenheitToCelsius(coolSetpointF);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Keep an Auto pair the right way round.
+ *
+ * The device requires heat <= cool - deadband, and HomeKit lets a user drag the
+ * two thresholds past each other. Sending an inverted pair is rejected, or worse
+ * accepted, so the pair is corrected before it is ever sent.
+ */
+export function respectDeadband(
+  heatF: number,
+  coolF: number,
+  deadbandF: number,
+  moved: 'heat' | 'cool',
+): { heatF: number; coolF: number } {
+  const gap = Math.max(deadbandF, 0);
+  if (coolF - heatF >= gap) {
+    return { heatF, coolF };
+  }
+  // Push the one the user did NOT just move, so their own change survives.
+  return moved === 'heat'
+    ? { heatF, coolF: heatF + gap }
+    : { heatF: coolF - gap, coolF };
+}

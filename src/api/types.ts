@@ -76,8 +76,13 @@ export interface IndoorAirQuality {
   TotalVolatileOrganicCompounds?: QualityRating;
 }
 
+export interface FirmwareSystem {
+  SwPackage?: string;
+}
+
 export interface ThermostatShadow {
   Online?: boolean;
+  FirmwareSystem?: FirmwareSystem;
   SystemSwitch?: string;
   HeatCoolMode?: string;
   OperationStatus?: OperationStatus;
@@ -96,7 +101,13 @@ export interface SystemConfiguration {
   CoolingStages?: number;
 }
 
+export interface DeviceInfo {
+  Model?: string;
+  Manufacturer?: string;
+}
+
 export interface ThermostatConfiguration {
+  DeviceInfo?: DeviceInfo;
   SystemSwitchCapabilities?: string[];
   MinimumHeatSetpointAllowed?: number;
   MaximumHeatSetpointAllowed?: number;
