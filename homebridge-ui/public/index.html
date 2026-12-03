@@ -3,18 +3,31 @@
 <div id="steps" style="display: none;">
   <ol class="pl-3 mb-2">
     <li class="mb-3">
-      <button type="button" id="open" class="btn btn-primary btn-sm">Open Resideo sign-in</button>
+      <!-- A real link, not a scripted window.open(). Safari blocks a popup opened
+           after an await, because by then the click is no longer user-initiated. -->
+      <a id="open" class="btn btn-primary btn-sm" target="_blank" rel="noopener">Open Resideo sign-in</a>
       <div class="text-muted small mt-2">
         Opens in a new tab. Sign in with your Resideo Connect account.
       </div>
+      <div class="text-muted small mt-2">
+        Blocked, or nothing opened? Copy this address into a browser tab yourself:
+      </div>
+      <input id="url" class="form-control form-control-sm mt-1" readonly spellcheck="false">
     </li>
 
     <li class="mb-3">
-      Copy the whole address from your browser's address bar.
-      <div class="alert alert-warning small mt-2 mb-0">
-        After you sign in, the page will fail to load and show an error like
-        &ldquo;cannot open the address&rdquo;. <strong>That is expected</strong> and
-        means it worked. The address is what you need, not the page.
+      Copy the address Resideo redirects you to. It starts
+      <code>com.resideo.firstalert://</code>
+      <div class="alert alert-warning small mt-2 mb-2">
+        The page will fail to load and say something like &ldquo;cannot open the
+        address&rdquo;. <strong>That is expected</strong> and means sign-in worked.
+        The address is what you need, not the page.
+      </div>
+      <div class="text-muted small">
+        It may not be in the address bar. If it is not, open your browser's
+        developer tools before signing in and look there: Safari and Chrome log it
+        in the Console as a failed launch, and the Network tab shows it as the
+        <code>Location</code> of the last redirect.
       </div>
     </li>
 
@@ -25,6 +38,13 @@
       <button type="button" id="finish" class="btn btn-primary btn-sm mt-2">Finish sign-in</button>
     </li>
   </ol>
+
+  <div class="text-muted small">
+    Use the link above once per attempt. If sign-in fails, or Resideo says it
+    could not find your session,
+    <a href="#" id="restart">start a fresh attempt</a> rather than reloading the
+    page or going back.
+  </div>
 </div>
 
 <div id="error" class="alert alert-danger" style="display: none;"></div>
@@ -38,7 +58,16 @@
       el('error').style.display = message ? 'block' : 'none';
     };
 
-    const render = (state) => {
+    // One authorize URL per attempt, fetched up front so the link is a plain
+    // navigation. Every call to this endpoint starts a NEW Auth0 session, and
+    // completing an older one is what produces "we couldn't find your session".
+    const newAttempt = async () => {
+      const { url } = await homebridge.request('/authorize-url');
+      el('open').href = url;
+      el('url').value = url;
+    };
+
+    const render = async (state) => {
       if (state.signedIn) {
         el('status').innerHTML =
           '<div class="alert alert-success mb-2">Signed in to Resideo Connect.</div>'
@@ -48,7 +77,7 @@
         el('signout').addEventListener('click', async () => {
           homebridge.showSpinner();
           try {
-            render(await homebridge.request('/sign-out'));
+            await render(await homebridge.request('/sign-out'));
             showError('');
           } catch (error) {
             showError(error.message);
@@ -63,14 +92,17 @@
         '<div class="alert alert-info mb-0">Not signed in. Your password is typed on'
         + ' Resideo\'s own page, never here.</div>';
       el('steps').style.display = 'block';
+      await newAttempt();
     };
 
-    el('open').addEventListener('click', async () => {
+    el('restart').addEventListener('click', async (event) => {
+      event.preventDefault();
       homebridge.showSpinner();
       try {
-        const { url } = await homebridge.request('/authorize-url');
-        window.open(url, '_blank', 'noopener');
+        await newAttempt();
+        el('pasted').value = '';
         showError('');
+        homebridge.toast.success('Fresh sign-in attempt ready. Use the link again.');
       } catch (error) {
         showError(error.message);
       } finally {
@@ -86,7 +118,7 @@
       }
       homebridge.showSpinner();
       try {
-        render(await homebridge.request('/finish', { pasted }));
+        await render(await homebridge.request('/finish', { pasted }));
         el('pasted').value = '';
         showError('');
         homebridge.toast.success('Signed in to Resideo Connect.');
@@ -99,7 +131,7 @@
 
     homebridge.showSpinner();
     try {
-      render(await homebridge.request('/status'));
+      await render(await homebridge.request('/status'));
     } catch (error) {
       showError(error.message);
     } finally {
