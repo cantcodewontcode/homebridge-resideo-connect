@@ -1,4 +1,4 @@
-import { renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type {
@@ -14,6 +14,15 @@ import type {
 import { ResideoClient, ServiceUnavailableError } from './api/client';
 import type { Command } from './api/commands';
 import { StreamClient } from './api/stream';
+import {
+  type DeviceConfig,
+  DEFAULT_TOLERANCE_MS,
+  planSensor,
+  planThermostat,
+  reconcileFeatures,
+  type TrackerState,
+} from './features';
+import { airQualityFromRating, hasBattery, measurementValue } from './mapping';
 import type {
   DiscoveredDevice,
   Room,
@@ -32,20 +41,24 @@ import {
   POLL_FLOOR_SECONDS,
   WRITE_READBACK_MS,
 } from './settings';
-import { INVENTORY_FILENAME } from './constants';
+import { FEATURES_FILENAME, INVENTORY_FILENAME } from './constants';
 
 export interface ResideoConnectConfig extends PlatformConfig {
   // block every write. on while developing against a live house.
   readOnly?: boolean;
   pollIntervalSeconds?: number;
   co2AbnormalPpm?: number;
-  exposeMotion?: boolean;
   // the push stream is on by default; the poll stays underneath it as a floor.
   // a toggle only because a stream that misbehaves should be switchable off
   // without losing the plugin.
   disableStream?: boolean;
-  // per-device choices, written by the custom settings UI. keys are MACs
-  // (thermostats) or serials (sensors).
+  // how long a feature's presence must hold before it is added to or removed from
+  // HomeKit, so a brief blip never flickers an accessory.
+  featureToleranceMinutes?: number;
+  // per-device choices, written by the custom settings UI. keyed by MAC
+  // (thermostats) or serial (sensors).
+  devices?: Record<string, DeviceConfig>;
+  // legacy keys, migrated into `devices` on load.
   hiddenDevices?: string[];
   sensorOnlyThermostats?: string[];
   // the API host has moved twice. overridable so a move is a config change,
@@ -57,10 +70,9 @@ export interface Settings {
   readOnly: boolean;
   pollIntervalSeconds: number;
   co2AbnormalPpm: number;
-  exposeMotion: boolean;
   useStream: boolean;
-  hidden: Set<string>;
-  sensorOnly: Set<string>;
+  toleranceMs: number;
+  devices: Record<string, DeviceConfig>;
   baseUrl?: string;
 }
 
@@ -93,8 +105,13 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
   // Accumulated during a poll and written to disk for the settings UI, which has
   // no safe way to discover devices itself (a second API client would rotate the
   // shared token out from under the running plugin).
-  private manifestThermostats: { key: string; name: string }[] = [];
-  private manifestSensors: { key: string; name: string }[] = [];
+  private manifestThermostats: ManifestEntry[] = [];
+  private manifestSensors: ManifestEntry[] = [];
+
+  // Per-device-feature presence over time, for the tolerance window. Loaded from
+  // disk on start and written back after each poll, so a restart does not reset
+  // the clocks that decide when a feature appears or disappears.
+  private featureState: TrackerState = {};
 
   constructor(
     public readonly log: Logging,
@@ -131,14 +148,17 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       );
     }
 
+    const toleranceMinutes = typeof config.featureToleranceMinutes === 'number' && config.featureToleranceMinutes >= 0
+      ? config.featureToleranceMinutes
+      : DEFAULT_TOLERANCE_MS / 60_000;
+
     const settings: Settings = {
       readOnly: config.readOnly === true,
       pollIntervalSeconds,
       co2AbnormalPpm: config.co2AbnormalPpm ?? CO2_ABNORMAL_PPM_DEFAULT,
-      exposeMotion: config.exposeMotion === true,
       useStream: config.disableStream !== true,
-      hidden: new Set(normalizeKeys(config.hiddenDevices)),
-      sensorOnly: new Set(normalizeKeys(config.sensorOnlyThermostats)),
+      toleranceMs: toleranceMinutes * 60_000,
+      devices: this.readDeviceConfig(config),
       baseUrl: config.baseUrl?.trim() || undefined,
     };
 
@@ -146,6 +166,32 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.log.warn(`Using a custom API base URL: ${settings.baseUrl}`);
     }
     return settings;
+  }
+
+  /**
+   * The per-device config, with the old coarse keys migrated in. `devices` wins
+   * where both are set, so a migration never overrides a newer choice.
+   */
+  private readDeviceConfig(config: ResideoConnectConfig): Record<string, DeviceConfig> {
+    const devices: Record<string, DeviceConfig> = {};
+
+    for (const key of normalizeKeys(config.hiddenDevices)) {
+      (devices[key] ??= {}).enabled = false;
+    }
+    for (const key of normalizeKeys(config.sensorOnlyThermostats)) {
+      (devices[key] ??= {}).mode = 'sensor';
+    }
+
+    const explicit = config.devices;
+    if (explicit && typeof explicit === 'object') {
+      for (const [rawKey, value] of Object.entries(explicit)) {
+        if (value && typeof value === 'object') {
+          const key = normalizeKeys([rawKey])[0] ?? rawKey;
+          devices[key] = { ...devices[key], ...value };
+        }
+      }
+    }
+    return devices;
   }
 
   private async start(): Promise<void> {
@@ -157,6 +203,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     if (this.settings.readOnly) {
       this.log.info('Read-only mode is on.');
     }
+    this.loadFeatureState();
     await this.poll();
     // The poll stays on as a floor even with the stream running: a stream can fail
     // silently (a rejected subscribe looks healthy), and the floor guarantees data
@@ -306,8 +353,32 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     }
 
     if (complete) {
+      this.saveFeatureState();
       this.writeManifest();
       this.prune(seen);
+    }
+  }
+
+  private loadFeatureState(): void {
+    try {
+      const raw = readFileSync(join(this.api.user.storagePath(), FEATURES_FILENAME), 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        this.featureState = parsed as TrackerState;
+      }
+    } catch {
+      // First run, or an unreadable file: start from an empty baseline.
+    }
+  }
+
+  private saveFeatureState(): void {
+    const path = join(this.api.user.storagePath(), FEATURES_FILENAME);
+    try {
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.featureState), 'utf8');
+      renameSync(tmp, path);
+    } catch (error) {
+      this.log.debug?.(`Could not save feature state: ${(error as Error).message}`);
     }
   }
 
@@ -348,21 +419,39 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     const ownRoom = (rooms.Rooms ?? []).find((room) => room.Id === inbuiltRoomId);
     const online = shadow.Online !== false;
 
+    // Observe which features this device reports, then fold that into the tolerance
+    // tracker. `applied` is what has held long enough to actually show in HomeKit.
+    const observed: Record<string, Record<string, boolean>> = {
+      [device.mac]: observeThermostat(shadow, ownRoom),
+    };
+    const sensors: { room: Room; sensor: RoomAccessory; serial: string }[] = [];
+    for (const room of rooms.Rooms ?? []) {
+      if (room.Id === inbuiltRoomId) {
+        continue; // that one is the thermostat itself, not a separate accessory
+      }
+      for (const sensor of room.Accessories ?? []) {
+        const serial = sensor.AccessoryAttribute?.SerialNumber;
+        if (serial) {
+          observed[serial] = observeSensor(sensor);
+          sensors.push({ room, sensor, serial });
+        }
+      }
+    }
+
+    const { state, applied } = reconcileFeatures(this.featureState, observed, Date.now(), this.settings.toleranceMs);
+    this.featureState = state;
+
     const uuids: string[] = [];
-    const thermostatUuid = this.syncThermostat(device, shadow, configuration, ownRoom);
+    const thermostatUuid = this.syncThermostat(
+      device, shadow, configuration, ownRoom, applied[device.mac] ?? new Set(),
+    );
     if (thermostatUuid) {
       uuids.push(thermostatUuid);
     }
-    for (const room of rooms.Rooms ?? []) {
-      if (room.Id === inbuiltRoomId) {
-        // that one is the thermostat itself, and it is not a separate accessory
-        continue;
-      }
-      for (const sensor of room.Accessories ?? []) {
-        const uuid = this.syncSensor(room, sensor, online);
-        if (uuid) {
-          uuids.push(uuid);
-        }
+    for (const { room, sensor, serial } of sensors) {
+      const uuid = this.syncSensor(room, sensor, serial, online, applied[serial] ?? new Set());
+      if (uuid) {
+        uuids.push(uuid);
       }
     }
     return uuids;
@@ -373,15 +462,19 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     shadow: ThermostatShadow,
     configuration: ThermostatConfiguration,
     ownRoom: Room | undefined,
+    available: Set<string>,
   ): string | undefined {
-    // Record it for the settings UI before any hide check, so a hidden device can
-    // still be un-hidden there.
-    this.manifestThermostats.push({ key: device.mac, name: device.name });
-    if (this.settings.hidden.has(device.mac)) {
+    const plan = planThermostat(available, this.settings.devices[device.mac]);
+
+    // Record it for the UI before the enabled check, so a hidden device can still
+    // be turned back on there. The UI shows only the pieces that are available.
+    this.manifestThermostats.push({ key: device.mac, name: device.name, kind: 'thermostat', features: [...available] });
+
+    if (!plan.enabled) {
       return undefined; // hidden: not built, and pruned if it was there before
     }
 
-    const snapshot = { device, shadow, configuration, ownRoom };
+    const snapshot = { device, shadow, configuration, ownRoom, plan };
     const uuid = this.uuidFor(device.mac);
     const existing = this.handlers.get(uuid);
 
@@ -390,30 +483,29 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return uuid;
     }
 
-    // Control off => a sensor-only accessory. The mode is fixed at build time; a
-    // change takes effect on the restart that a config save triggers anyway.
-    const controlEnabled = !this.settings.sensorOnly.has(device.mac);
     const accessory = this.adopt(uuid, device.name, { mac: device.mac });
-    this.handlers.set(uuid, new ThermostatAccessory(this, accessory, snapshot, controlEnabled));
+    this.handlers.set(uuid, new ThermostatAccessory(this, accessory, snapshot));
     return uuid;
   }
 
-  private syncSensor(room: Room, sensor: RoomAccessory, online: boolean): string | undefined {
-    const serial = sensor.AccessoryAttribute?.SerialNumber;
-    if (!serial) {
-      // Without a stable key we would have to fall back to a room id, which is
-      // exactly the thing that scrambles on a re-pair. Skip it instead.
-      return undefined;
-    }
-
+  private syncSensor(
+    room: Room,
+    sensor: RoomAccessory,
+    serial: string,
+    online: boolean,
+    available: Set<string>,
+  ): string | undefined {
+    const plan = planSensor(available, this.settings.devices[serial]);
     const name = room.Name ?? sensor.AccessoryAttribute?.Name ?? 'Room Sensor';
-    this.manifestSensors.push({ key: serial, name });
-    if (this.settings.hidden.has(serial)) {
+    this.manifestSensors.push({ key: serial, name, kind: 'sensor', features: [...available] });
+
+    // Hidden, or every piece turned off: nothing to build, and prune removes it.
+    if (!plan.enabled || !(plan.temperature || plan.humidity || plan.battery || plan.occupancy !== 'off')) {
       return undefined;
     }
 
     const uuid = this.uuidFor(serial);
-    const snapshot = { room, sensor, online };
+    const snapshot = { room, sensor, online, plan };
     const existing = this.handlers.get(uuid);
 
     if (existing instanceof RoomSensorAccessory) {
@@ -421,9 +513,9 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return uuid;
     }
 
-    // The name is the room's, not the sensor's own (computed above): the Resideo
-    // app labels a sensor by its room, and the two can differ when a sensor keeps
-    // the name it was first paired under while the room is renamed around it.
+    // The name is the room's, not the sensor's own: the Resideo app labels a sensor
+    // by its room, and the two can differ when a sensor keeps the name it was first
+    // paired under while the room is renamed around it.
     const accessory = this.adopt(uuid, name, { serial });
     this.handlers.set(uuid, new RoomSensorAccessory(this, accessory, snapshot));
     return uuid;
@@ -494,6 +586,37 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     this.stream?.stop();
     this.stream = undefined;
   }
+}
+
+interface ManifestEntry {
+  key: string;
+  name: string;
+  kind: 'thermostat' | 'sensor';
+  features: string[];
+}
+
+/** Which of the thermostat's presence-tracked features carry data this poll. */
+function observeThermostat(shadow: ThermostatShadow, ownRoom: Room | undefined): Record<string, boolean> {
+  const value = ownRoom?.Accessories?.[0]?.AccessoryValue;
+  const rating = airQualityFromRating(shadow.IndoorAirQuality?.TotalIndoorAirQuality?.Quality);
+  const voc = measurementValue(value?.TotalVolatileOrganicCompounds);
+  return {
+    co2: measurementValue(value?.CarbonDioxide) !== undefined,
+    airQuality: rating !== 0 || voc !== undefined,
+    occupancy: typeof value?.OccupancyDet === 'boolean',
+  };
+}
+
+/** Which of a room sensor's presence-tracked features carry data this poll. */
+function observeSensor(sensor: RoomAccessory): Record<string, boolean> {
+  const value = sensor.AccessoryValue;
+  const temp = value?.IndoorTemperature ?? value?.TemperatureActual;
+  return {
+    temperature: typeof temp === 'number',
+    humidity: typeof value?.IndoorHumidity === 'number',
+    occupancy: typeof value?.OccupancyDet === 'boolean',
+    battery: hasBattery(value),
+  };
 }
 
 /** The MAC as discovery stores it: upper-case hex, no separators. */

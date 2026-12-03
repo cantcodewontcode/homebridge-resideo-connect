@@ -28,6 +28,7 @@ import {
   type SystemSwitchValue,
   systemSwitch,
 } from '../api/commands';
+import { occupancyServices, type ThermostatPlan } from '../features';
 import type { ResideoConnectPlatform } from '../platform';
 import { WRITE_DEBOUNCE_MS, WRITE_HOLD } from '../settings';
 
@@ -37,6 +38,8 @@ export interface ThermostatSnapshot {
   configuration: ThermostatConfiguration;
   /** The room the thermostat's own built-in sensor reports in, if we found it. */
   ownRoom?: Room;
+  /** mode and which sensor extras to expose, from presence tolerance and config. */
+  plan: ThermostatPlan;
 }
 
 // HomeKit's own default bounds, used when the device advertises none.
@@ -62,20 +65,10 @@ export class ThermostatAccessory {
     private readonly platform: ResideoConnectPlatform,
     private readonly accessory: PlatformAccessory,
     private snapshot: ThermostatSnapshot,
-    private readonly controlEnabled = true,
   ) {
     const { Service } = this.platform;
 
-    if (controlEnabled) {
-      // Full thermostat. Reconcile away any sensor-only services a previous
-      // configuration left behind, so a toggle back is clean after a restart.
-      this.dropService(Service.TemperatureSensor);
-      this.dropService(Service.HumiditySensor);
-      this.thermostat = this.accessory.getService(Service.Thermostat)
-        ?? this.accessory.addService(Service.Thermostat);
-      this.thermostat.setPrimaryService(true);
-      this.bindThermostat();
-    } else {
+    if (snapshot.plan.mode === 'sensor') {
       // Sensors only: the device's own readings, no control. This is the escape
       // hatch for the Matter case, where the thermostat already appears in HomeKit
       // natively and a second control tile would be a duplicate.
@@ -86,6 +79,16 @@ export class ThermostatAccessory {
       this.humiditySensor = this.accessory.getService(Service.HumiditySensor)
         ?? this.accessory.addService(Service.HumiditySensor, 'Humidity');
       this.bindSensors();
+    } else {
+      // Full or control-only: the thermostat tile. Reconcile away any sensor-only
+      // services a previous mode left behind, so a mode change is clean after the
+      // restart a config save triggers.
+      this.dropService(Service.TemperatureSensor);
+      this.dropService(Service.HumiditySensor);
+      this.thermostat = this.accessory.getService(Service.Thermostat)
+        ?? this.accessory.addService(Service.Thermostat);
+      this.thermostat.setPrimaryService(true);
+      this.bindThermostat();
     }
 
     this.update(snapshot);
@@ -447,17 +450,18 @@ export class ThermostatAccessory {
 
   private syncCarbonDioxide(): void {
     const { Characteristic, Service } = this.platform;
-    const ppm = measurementValue(
-      this.snapshot.ownRoom?.Accessories?.[0]?.AccessoryValue?.CarbonDioxide,
-    );
-
-    if (ppm === undefined) {
+    if (!this.snapshot.plan.co2) {
       this.dropService(Service.CarbonDioxideSensor);
       return;
     }
-
+    const ppm = measurementValue(
+      this.snapshot.ownRoom?.Accessories?.[0]?.AccessoryValue?.CarbonDioxide,
+    );
     const service = this.accessory.getService(Service.CarbonDioxideSensor)
       ?? this.accessory.addService(Service.CarbonDioxideSensor, 'Carbon Dioxide');
+    if (ppm === undefined) {
+      return; // plan keeps the service; a blank poll just skips the update
+    }
 
     service.updateCharacteristic(
       Characteristic.CarbonDioxideDetected,
@@ -470,18 +474,15 @@ export class ThermostatAccessory {
 
   private syncAirQuality(): void {
     const { Characteristic, Service } = this.platform;
+    if (!this.snapshot.plan.airQuality) {
+      this.dropService(Service.AirQualitySensor);
+      return;
+    }
     const air = this.snapshot.shadow.IndoorAirQuality;
     const rating = airQualityFromRating(air?.TotalIndoorAirQuality?.Quality);
     const voc = measurementValue(
       this.snapshot.ownRoom?.Accessories?.[0]?.AccessoryValue?.TotalVolatileOrganicCompounds,
     );
-
-    if (rating === 0 && voc === undefined) {
-      // Nothing to say. A sensor still calibrating reports NotAvailable, and an
-      // installer can switch monitoring off entirely.
-      this.dropService(Service.AirQualitySensor);
-      return;
-    }
 
     const service = this.accessory.getService(Service.AirQualitySensor)
       ?? this.accessory.addService(Service.AirQualitySensor, 'Air Quality');
@@ -498,24 +499,29 @@ export class ThermostatAccessory {
   private syncPresence(): void {
     const { Characteristic, Service } = this.platform;
     const value = this.snapshot.ownRoom?.Accessories?.[0]?.AccessoryValue;
+    const want = occupancyServices(this.snapshot.plan.occupancy);
 
-    if (typeof value?.OccupancyDet === 'boolean') {
+    if (want.occupancy) {
       const service = this.accessory.getService(Service.OccupancySensor)
         ?? this.accessory.addService(Service.OccupancySensor, 'Occupancy');
-      service.updateCharacteristic(
-        Characteristic.OccupancyDetected,
-        value.OccupancyDet
-          ? Characteristic.OccupancyDetected.OCCUPANCY_DETECTED
-          : Characteristic.OccupancyDetected.OCCUPANCY_NOT_DETECTED,
-      );
+      if (typeof value?.OccupancyDet === 'boolean') {
+        service.updateCharacteristic(
+          Characteristic.OccupancyDetected,
+          value.OccupancyDet
+            ? Characteristic.OccupancyDetected.OCCUPANCY_DETECTED
+            : Characteristic.OccupancyDetected.OCCUPANCY_NOT_DETECTED,
+        );
+      }
     } else {
       this.dropService(Service.OccupancySensor);
     }
 
-    if (this.platform.settings.exposeMotion && typeof value?.MotionDet === 'boolean') {
+    if (want.motion) {
       const service = this.accessory.getService(Service.MotionSensor)
         ?? this.accessory.addService(Service.MotionSensor, 'Motion');
-      service.updateCharacteristic(Characteristic.MotionDetected, value.MotionDet);
+      if (typeof value?.MotionDet === 'boolean') {
+        service.updateCharacteristic(Characteristic.MotionDetected, value.MotionDet);
+      }
     } else {
       this.dropService(Service.MotionSensor);
     }

@@ -12,12 +12,6 @@
         "default": "Resideo Connect",
         "required": true
       },
-      "exposeMotion": {
-        "title": "Add motion sensors",
-        "type": "boolean",
-        "default": false,
-        "description": "Occupancy is reported either way. Motion reacts instantly; occupancy stays on for a timeout after movement stops."
-      },
       "co2AbnormalPpm": {
         "title": "CO2 alert level (ppm)",
         "type": "integer",
@@ -45,26 +39,36 @@
         "default": false,
         "description": "Turn off the push stream and rely on polling alone. Leave off unless live updates misbehave."
       },
+      "featureToleranceMinutes": {
+        "title": "Feature change tolerance (minutes)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 0,
+        "description": "How long a sensor reading must appear or disappear before its HomeKit tile is added or removed, so a brief blip never flickers an accessory."
+      },
       "baseUrl": {
         "title": "API base URL",
         "type": "string",
         "description": "Leave empty. Set this only if Resideo moves the API and an update is not out yet."
       },
+      "devices": {
+        "type": "object",
+        "description": "Managed from the Devices section above. Per-device choices keyed by MAC or serial."
+      },
       "hiddenDevices": {
         "type": "array",
         "items": { "type": "string" },
-        "description": "Managed from the Devices section above. Keys of accessories to hide."
+        "description": "Legacy. Migrated into devices on load."
       },
       "sensorOnlyThermostats": {
         "type": "array",
         "items": { "type": "string" },
-        "description": "Managed from the Devices section above. Thermostats exposed as sensors only."
+        "description": "Legacy. Migrated into devices on load."
       }
     }
   },
   "layout": [
     "name",
-    "exposeMotion",
     "co2AbnormalPpm",
     {
       "type": "fieldset",
@@ -75,6 +79,7 @@
         "readOnly",
         "pollIntervalSeconds",
         "disableStream",
+        "featureToleranceMinutes",
         "baseUrl"
       ]
     }

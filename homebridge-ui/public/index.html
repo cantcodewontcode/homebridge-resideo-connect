@@ -1,3 +1,37 @@
+<style>
+  .rc-section-title { font-size: 17px; font-weight: 600; margin: 4px 0 10px; }
+  .rc-card { padding: 14px; background: #f8f9fa; border-radius: 6px; margin-bottom: 10px; }
+  .rc-head { display: flex; align-items: center; cursor: pointer; gap: 10px; }
+  .rc-title { flex: 1; min-width: 0; }
+  .rc-title h4 { margin: 0; font-size: 15px; font-weight: 600; }
+  .rc-title p { margin: 0; font-size: 12px; color: #6c757d; }
+  .rc-badge { font-size: 11px; padding: 2px 9px; border-radius: 10px; white-space: nowrap;
+    background: #e9ecef; color: #495057; }
+  .rc-badge.off { background: #f8d7da; color: #842029; }
+  .rc-badge.mod { background: #cfe2ff; color: #084298; }
+  .rc-caret { color: #6c757d; font-size: 11px; transition: transform .15s; }
+  .rc-caret.open { transform: rotate(90deg); }
+  .rc-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid #dee2e6; }
+  .rc-body.rc-collapsed { display: none; }
+  .rc-row { display: flex; align-items: center; justify-content: space-between;
+    min-height: 32px; }
+  .rc-row + .rc-row { border-top: 1px solid #ededed; }
+  .rc-row label { margin: 0; font-size: 14px; }
+  .rc-mode { width: 100%; padding: 7px 10px; border: 1px solid #ced4da; border-radius: 5px;
+    font-size: 14px; margin-bottom: 8px; background: #fff; }
+  .rc-occ { padding: 5px 8px; border: 1px solid #ced4da; border-radius: 5px; font-size: 13px;
+    background: #fff; }
+  .rc-switch { position: relative; display: inline-block; width: 38px; height: 22px; flex: none; }
+  .rc-switch input { opacity: 0; width: 0; height: 0; }
+  .rc-slider { position: absolute; inset: 0; background: #ced4da; border-radius: 22px;
+    transition: .15s; }
+  .rc-slider::before { content: ""; position: absolute; height: 16px; width: 16px; left: 3px;
+    bottom: 3px; background: #fff; border-radius: 50%; transition: .15s; }
+  .rc-switch input:checked + .rc-slider { background: #0a84ff; }
+  .rc-switch input:checked + .rc-slider::before { transform: translateX(16px); }
+  .rc-note { font-size: 12px; color: #6c757d; margin-top: 10px; }
+</style>
+
 <div id="status" class="mb-3"></div>
 
 <div id="customize" class="mb-3" style="display: none;"></div>
@@ -219,6 +253,30 @@
       return { blocks, block };
     };
 
+    // Feature metadata. Only features the device actually reports (from the
+    // manifest) get a control; everything defaults on.
+    const THERMOSTAT_EXTRAS = [
+      { key: 'co2', label: 'Carbon dioxide' },
+      { key: 'airQuality', label: 'Air quality' },
+    ];
+    const SENSOR_PIECES = [
+      { key: 'temperature', label: 'Temperature' },
+      { key: 'humidity', label: 'Humidity' },
+      { key: 'battery', label: 'Battery' },
+    ];
+    const OCC_OPTIONS = [
+      ['occupancy', 'Occupancy'],
+      ['both', 'Occupancy + Motion'],
+      ['motion', 'Motion'],
+      ['off', 'Off'],
+    ];
+
+    const expanded = new Set();
+
+    const sw = (checked, data) =>
+      '<label class="rc-switch"><input type="checkbox"' + (checked ? ' checked' : '')
+      + ' ' + data + '><span class="rc-slider"></span></label>';
+
     const renderCustomize = async () => {
       const box = el('customize');
       let inventory;
@@ -228,71 +286,169 @@
         box.style.display = 'none';
         return;
       }
-      const thermostats = inventory.thermostats || [];
-      const sensors = inventory.sensors || [];
-      if (thermostats.length === 0 && sensors.length === 0) {
+      const all = [...(inventory.thermostats || []), ...(inventory.sensors || [])];
+      if (all.length === 0) {
         box.innerHTML = '<div class="text-muted small">Your devices appear here once'
           + ' Homebridge has run with this plugin. Restart Homebridge if you just signed in.</div>';
         box.style.display = 'block';
         return;
       }
 
-      const { block } = await loadBlock();
-      const hidden = new Set(block.hiddenDevices || []);
-      const sensorOnly = new Set(block.sensorOnlyThermostats || []);
+      const draw = async () => {
+        const { block } = await loadBlock();
+        const devices = block.devices && typeof block.devices === 'object' ? block.devices : {};
+        const cfgFor = (key) => (devices[key] && typeof devices[key] === 'object' ? devices[key] : {});
+        const modeOf = (c) => c.mode || 'full';
+        const occOf = (c) => c.occupancy || 'occupancy';
+        const featOn = (c, k) => c[k] !== false;
 
-      const thermostatRows = thermostats.map((t) => {
-        const mode = hidden.has(t.key) ? 'hidden' : (sensorOnly.has(t.key) ? 'sensors' : 'full');
-        return '<div class="form-group mb-2">'
-          + '<label class="small mb-1">' + esc(t.name) + '</label>'
-          + '<select class="form-control form-control-sm" data-kind="thermostat" data-key="' + esc(t.key) + '">'
-          + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full control</option>'
-          + '<option value="sensors"' + (mode === 'sensors' ? ' selected' : '') + '>Sensors only (no control)</option>'
-          + '<option value="hidden"' + (mode === 'hidden' ? ' selected' : '') + '>Hidden</option>'
-          + '</select></div>';
-      }).join('');
+        let html = '<div class="rc-section-title">Devices</div>';
 
-      const sensorRows = sensors.map((s) => {
-        const on = !hidden.has(s.key);
-        return '<div class="form-check mb-1">'
-          + '<input class="form-check-input" type="checkbox" data-kind="sensor" data-key="' + esc(s.key) + '"'
-          + ' id="s_' + esc(s.key) + '"' + (on ? ' checked' : '') + '>'
-          + '<label class="form-check-label small" for="s_' + esc(s.key) + '">' + esc(s.name) + '</label>'
-          + '</div>';
-      }).join('');
+        for (const dev of all) {
+          const c = cfgFor(dev.key);
+          const has = new Set(dev.features || []);
+          const isThermostat = dev.kind === 'thermostat';
+          const enabled = c.enabled !== false;
+          const mode = modeOf(c);
 
-      box.innerHTML =
-        '<h5 class="mb-2">Devices</h5>'
-        + (thermostatRows ? '<div class="mb-2">' + thermostatRows + '</div>' : '')
-        + (sensorRows ? '<div class="mb-1"><div class="small text-muted mb-1">Room sensors</div>' + sensorRows + '</div>' : '')
-        + '<div id="customize-note" class="text-muted small mt-2">Changes are saved to the'
-        + ' config. Restart Homebridge to apply them.</div>';
-      box.style.display = 'block';
+          let sub = '';
+          if (isThermostat) {
+            sub = '<select class="rc-mode" data-key="' + esc(dev.key) + '" data-role="mode">'
+              + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full functionality</option>'
+              + '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>Thermostat control only</option>'
+              + '<option value="sensor"' + (mode === 'sensor' ? ' selected' : '') + '>Room sensor mode</option>'
+              + '</select>';
+          }
 
-      const save = async () => {
-        const { blocks, block: current } = await loadBlock();
-        const hide = [];
-        const sensorsOnly = [];
-        box.querySelectorAll('[data-kind="thermostat"]').forEach((sel) => {
-          if (sel.value === 'hidden') hide.push(sel.dataset.key);
-          else if (sel.value === 'sensors') sensorsOnly.push(sel.dataset.key);
-        });
-        box.querySelectorAll('[data-kind="sensor"]').forEach((cb) => {
-          if (!cb.checked) hide.push(cb.dataset.key);
-        });
-        if (hide.length) current.hiddenDevices = hide; else delete current.hiddenDevices;
-        if (sensorsOnly.length) current.sensorOnlyThermostats = sensorsOnly; else delete current.sensorOnlyThermostats;
-        await homebridge.updatePluginConfig(blocks);
-        await homebridge.savePluginConfig();
-        homebridge.toast.success('Saved. Restart Homebridge to apply.');
+          const rows = [];
+          const toggleRow = (key, label) => rows.push(
+            '<div class="rc-row"><label>' + esc(label) + '</label>'
+            + sw(featOn(c, key), 'data-key="' + esc(dev.key) + '" data-role="feat" data-feat="' + key + '"')
+            + '</div>');
+
+          if (isThermostat) {
+            if (mode === 'sensor') {
+              toggleRow('temperature', 'Temperature');
+              toggleRow('humidity', 'Humidity');
+            }
+            if (mode !== 'control') {
+              for (const f of THERMOSTAT_EXTRAS) if (has.has(f.key)) toggleRow(f.key, f.label);
+            }
+          } else {
+            for (const f of SENSOR_PIECES) if (has.has(f.key)) toggleRow(f.key, f.label);
+          }
+
+          if (has.has('occupancy') && !(isThermostat && mode === 'control')) {
+            const occ = occOf(c);
+            rows.push('<div class="rc-row"><label>Occupancy</label>'
+              + '<select class="rc-occ" data-key="' + esc(dev.key) + '" data-role="occ">'
+              + OCC_OPTIONS.map(function (o) { return '<option value="' + o[0] + '"' + (occ === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
+              + '</select></div>');
+          }
+
+          const badge = !enabled
+            ? '<span class="rc-badge off">Hidden</span>'
+            : (Object.keys(c).length ? '<span class="rc-badge mod">Modified</span>' : '<span class="rc-badge">On</span>');
+          const open = expanded.has(dev.key);
+          const subtitle = isThermostat ? 'Thermostat' : 'Room sensor';
+
+          html += '<div class="rc-card" data-card="' + esc(dev.key) + '">'
+            + '<div class="rc-head" data-role="toggle" data-key="' + esc(dev.key) + '">'
+            + '<div class="rc-title"><h4>' + esc(dev.name) + '</h4><p>' + subtitle + '</p></div>'
+            + badge
+            + '<span class="rc-caret' + (open ? ' open' : '') + '">&#9654;</span>'
+            + '</div>'
+            + '<div class="rc-body' + (open ? '' : ' rc-collapsed') + '">'
+            + '<div class="rc-row"><label>Enabled</label>'
+            + sw(enabled, 'data-key="' + esc(dev.key) + '" data-role="enabled"') + '</div>'
+            + (isThermostat ? '<div style="margin-top:8px"></div>' + sub : '')
+            + rows.join('')
+            + '</div></div>';
+        }
+
+        html += '<div class="rc-note">Changes save to the config. Restart Homebridge to apply them.</div>';
+        box.innerHTML = html;
+        box.style.display = 'block';
+        wire();
       };
 
-      box.querySelectorAll('[data-kind]').forEach((control) => {
-        control.addEventListener('change', () => {
-          void save().catch((error) => showError(error.message));
+      const save = async (mutate) => {
+        const { blocks, block } = await loadBlock();
+        const devices = block.devices && typeof block.devices === 'object' ? block.devices : {};
+        mutate(devices);
+        for (const k of Object.keys(devices)) {
+          if (!devices[k] || Object.keys(devices[k]).length === 0) delete devices[k];
+        }
+        if (Object.keys(devices).length) block.devices = devices; else delete block.devices;
+        await homebridge.updatePluginConfig(blocks);
+        await homebridge.savePluginConfig();
+      };
+
+      const edit = (devices, key, patch) => {
+        const entry = Object.assign({}, devices[key] || {}, patch);
+        if (entry.enabled !== false) delete entry.enabled;
+        if (!entry.mode || entry.mode === 'full') delete entry.mode;
+        if (!entry.occupancy || entry.occupancy === 'occupancy') delete entry.occupancy;
+        for (const f of ['co2', 'airQuality', 'temperature', 'humidity', 'battery']) {
+          if (entry[f] !== false) delete entry[f];
+        }
+        devices[key] = entry;
+      };
+
+      function wire() {
+        box.querySelectorAll('[data-role="toggle"]').forEach(function (head) {
+          head.addEventListener('click', function () {
+            const key = head.dataset.key;
+            if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+            const card = box.querySelector('[data-card="' + CSS.escape(key) + '"]');
+            card.querySelector('.rc-body').classList.toggle('rc-collapsed');
+            card.querySelector('.rc-caret').classList.toggle('open');
+          });
         });
-      });
+
+        box.querySelectorAll('[data-role="mode"]').forEach(function (sel) {
+          sel.addEventListener('change', async function () {
+            await save(function (d) { edit(d, sel.dataset.key, { mode: sel.value }); });
+            await draw();
+          });
+        });
+
+        box.querySelectorAll('[data-role="occ"]').forEach(function (sel) {
+          sel.addEventListener('change', function () {
+            void save(function (d) { edit(d, sel.dataset.key, { occupancy: sel.value }); })
+              .then(function () { homebridge.toast.success('Saved. Restart to apply.'); })
+              .catch(function (e) { showError(e.message); });
+          });
+        });
+
+        box.querySelectorAll('[data-role="enabled"] input').forEach(function (cb) {
+          cb.addEventListener('change', async function () {
+            const key = cb.closest('[data-role="enabled"]').dataset.key;
+            await save(function (d) { edit(d, key, { enabled: cb.checked }); });
+            await draw();
+          });
+        });
+
+        box.querySelectorAll('[data-role="feat"] input').forEach(function (cb) {
+          cb.addEventListener('change', async function () {
+            const wrap = cb.closest('[data-role="feat"]');
+            const key = wrap.dataset.key;
+            const feat = wrap.dataset.feat;
+            await save(function (d) {
+              edit(d, key, { [feat]: cb.checked });
+              const card = box.querySelector('[data-card="' + CSS.escape(key) + '"]');
+              const anyOn = [...card.querySelectorAll('[data-role="feat"] input')].some(function (x) { return x.checked; })
+                || [...card.querySelectorAll('[data-role="occ"]')].some(function (s) { return s.value !== 'off'; });
+              if (!anyOn) edit(d, key, { enabled: false });
+            });
+            await draw();
+          });
+        });
+      }
+
+      await draw();
     };
+
 
     homebridge.showSpinner();
     try {
