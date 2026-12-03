@@ -236,7 +236,13 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return uuid;
     }
 
-    const name = sensor.AccessoryAttribute?.Name ?? room.Name ?? 'Room Sensor';
+    // The room name, not the sensor's own name. The Resideo app labels a sensor by
+    // the room it is in, and the two can differ: a sensor first paired elsewhere
+    // keeps its old AccessoryAttribute.Name while the room is renamed around it.
+    // (Observed: a sensor still named "Fairhaven" in a room the app calls "Adam
+    // Bedroom".) Room names also drift over time, so the room name is the live,
+    // authoritative label to match.
+    const name = room.Name ?? sensor.AccessoryAttribute?.Name ?? 'Room Sensor';
     const accessory = this.adopt(uuid, name, { serial });
     this.handlers.set(uuid, new RoomSensorAccessory(this, accessory, snapshot));
     return uuid;
@@ -247,6 +253,14 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     const cached = this.restored.get(uuid);
     if (cached) {
       cached.context = { ...cached.context, ...context };
+      if (cached.displayName !== name) {
+        // The room was renamed on the account. Follow it, so a sensor does not keep
+        // a label the Resideo app no longer shows. HomeKit treats a name the user
+        // set themselves as their own, so this moves only accessories still on the
+        // name we gave them.
+        this.log.info(`Renaming ${cached.displayName} to ${name}.`);
+        cached.displayName = name;
+      }
       this.api.updatePlatformAccessories([cached]);
       return cached;
     }
