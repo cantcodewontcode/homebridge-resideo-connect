@@ -49,7 +49,7 @@
     "watch": "tsc --watch",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test",
+    "test": "npm run build && node --test",
     "prepublishOnly": "npm run lint && npm run build"
   },
   "dependencies": {

@@ -9,6 +9,13 @@ export default tseslint.config(
   },
   ...tseslint.configs.recommended,
   {
+    // tests are plain CommonJS and run against dist/, so they require() it.
+    files: ['test/**/*.js'],
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+  {
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
       'no-console': 'error',

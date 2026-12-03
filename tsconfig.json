@@ -2,6 +2,9 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],
+    // TS 6 no longer auto-includes node_modules/@types, and lib omits DOM, so
+    // fetch, Response, AbortSignal, Buffer and process all come from here.
+    "types": ["node"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "rootDir": "src",
