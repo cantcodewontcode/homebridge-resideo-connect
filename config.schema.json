@@ -37,7 +37,13 @@
         "type": "integer",
         "default": 300,
         "minimum": 300,
-        "description": "Values below 300 are raised to 300."
+        "description": "How often to poll as a fallback. Live updates arrive in seconds over the push stream; this is the floor underneath it. Values below 300 are raised to 300."
+      },
+      "disableStream": {
+        "title": "Disable live updates",
+        "type": "boolean",
+        "default": false,
+        "description": "Turn off the push stream and rely on polling alone. Leave off unless live updates misbehave."
       },
       "baseUrl": {
         "title": "API base URL",
@@ -58,6 +64,7 @@
       "items": [
         "readOnly",
         "pollIntervalSeconds",
+        "disableStream",
         "baseUrl"
       ]
     }

@@ -2,6 +2,7 @@ import {
   API_BASE_DEFAULT,
   APIM_SUBSCRIPTION_KEY,
   APP_USER_AGENT,
+  SIGNALR_NEGOTIATE_PATH,
 } from '../constants';
 import type { Logger } from '../logger';
 import { NeedsReauthError, type TokenManager } from '../auth/tokens';
@@ -27,6 +28,10 @@ export class ServiceUnavailableError extends Error {}
 
 export class ResideoClient {
   private readonly baseUrl: string;
+  // The API host without the /ris-public-api/api path. The SignalR negotiate lives
+  // at the host root, not under the data-plane prefix, so it needs this. Derived
+  // from baseUrl so a moved host (the one thing that moves) still carries both.
+  private readonly host: string;
 
   constructor(
     private readonly tokens: TokenManager,
@@ -34,6 +39,7 @@ export class ResideoClient {
     baseUrl?: string,
   ) {
     this.baseUrl = (baseUrl ?? API_BASE_DEFAULT).replace(/\/+$/, '');
+    this.host = this.baseUrl.replace(/\/ris-public-api\/api$/, '');
   }
 
   // --- reads ------------------------------------------------------------
@@ -106,7 +112,95 @@ export class ResideoClient {
     return this.get<unknown>(`/v1/devices/thermostats/${mac}/priority`);
   }
 
+  /**
+   * Two-step SignalR negotiate. Returns a wss:// URL ready to connect.
+   *
+   * The two steps are mandatory and skipping the second fails SILENTLY: a socket
+   * built from the Azure JWT alone handshakes, accepts the subscribe, and carries
+   * the server's own pings, but never delivers a single live event. So:
+   *
+   *   1. POST the hub negotiate with our Auth0 bearer + APIM key. Returns the Azure
+   *      SignalR base URL and a short-lived Azure JWT.
+   *   2. POST that base's /client/negotiate with the Azure JWT ALONE - no Auth0
+   *      bearer, no APIM key, because this is Azure's host, not Resideo's, and the
+   *      APIM key is a Resideo credential that does not belong on a third party.
+   *      Returns the connectionToken that the socket URL needs.
+   */
+  async signalrNegotiate(): Promise<string> {
+    const hub = await this.postWithAuth<{ url?: string; accessToken?: string }>(
+      `${this.host}${SIGNALR_NEGOTIATE_PATH}`,
+    );
+    const base = hub.url;
+    const azureJwt = hub.accessToken;
+    if (!base || !azureJwt) {
+      throw new Error('SignalR negotiate returned no url or token.');
+    }
+
+    // .../client/?hub=x -> .../client/negotiate?hub=x
+    const qmark = base.indexOf('?');
+    const azureUrl = qmark >= 0
+      ? `${base.slice(0, qmark)}negotiate?${base.slice(qmark + 1)}`
+      : `${base}negotiate`;
+
+    let conn: { connectionToken?: string; connectionId?: string };
+    try {
+      const response = await fetch(azureUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${azureJwt}`, 'User-Agent': APP_USER_AGENT },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        throw new Error(`Azure SignalR negotiate returned HTTP ${response.status}.`);
+      }
+      conn = (await response.json()) as typeof conn;
+    } catch (error) {
+      throw new Error(`Azure SignalR negotiate failed: ${(error as Error).message}`);
+    }
+
+    const token = conn.connectionToken ?? conn.connectionId;
+    if (!token) {
+      throw new Error('Azure SignalR negotiate returned no connectionToken.');
+    }
+
+    const wss = base.replace('https://', 'wss://');
+    return `${wss}&id=${encodeURIComponent(token)}&access_token=${encodeURIComponent(azureJwt)}`;
+  }
+
   // --- transport --------------------------------------------------------
+
+  /** POST with the Resideo auth a data-plane call uses, and the same 401 retry. */
+  private async postWithAuth<T>(url: string): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await this.tokens.accessToken(attempt > 0);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Ocp-Apim-Subscription-Key': APIM_SUBSCRIPTION_KEY,
+            'User-Agent': APP_USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (error) {
+        throw new Error(`SignalR negotiate: ${(error as Error).message}`);
+      }
+
+      if (response.status === 401 && attempt === 0) {
+        continue;
+      }
+      if (response.status === 503) {
+        throw new ServiceUnavailableError('SignalR negotiate: HTTP 503. The push host may have moved.');
+      }
+      if (!response.ok) {
+        throw new Error(`SignalR negotiate: HTTP ${response.status}.`);
+      }
+      return (await response.json()) as T;
+    }
+    throw new NeedsReauthError('Resideo kept rejecting the access token. Authorize again in the plugin settings.');
+  }
 
   private async get<T>(path: string): Promise<T> {
     // On a 401, refresh once and retry once. A second 401 is not a stale token.

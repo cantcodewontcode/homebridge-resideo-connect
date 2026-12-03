@@ -9,6 +9,7 @@ import type {
 } from 'homebridge';
 
 import { ResideoClient, ServiceUnavailableError } from './api/client';
+import { StreamClient } from './api/stream';
 import type {
   DiscoveredDevice,
   Room,
@@ -33,6 +34,10 @@ export interface ResideoConnectConfig extends PlatformConfig {
   pollIntervalSeconds?: number;
   co2AbnormalPpm?: number;
   exposeMotion?: boolean;
+  // the push stream is on by default; the poll stays underneath it as a floor.
+  // a toggle only because a stream that misbehaves should be switchable off
+  // without losing the plugin.
+  disableStream?: boolean;
   // the API host has moved twice. overridable so a move is a config change,
   // not a release.
   baseUrl?: string;
@@ -43,6 +48,7 @@ export interface Settings {
   pollIntervalSeconds: number;
   co2AbnormalPpm: number;
   exposeMotion: boolean;
+  useStream: boolean;
   baseUrl?: string;
 }
 
@@ -62,6 +68,15 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
   private readonly client: ResideoClient;
 
   private pollTimer?: NodeJS.Timeout;
+  private stream?: StreamClient;
+
+  // The devices from the last discovery, keyed by MAC. The stream reads this to
+  // know which locations to subscribe to and which devices to activate, and to
+  // resolve a pushed DeviceId back to a device to re-read.
+  private devices = new Map<string, DiscoveredDevice>();
+  // Guards against overlapping reads: a stream burst and the floor poll can land
+  // together, and two reads of one device at once gain nothing.
+  private syncing = false;
 
   constructor(
     public readonly log: Logging,
@@ -103,6 +118,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       pollIntervalSeconds,
       co2AbnormalPpm: config.co2AbnormalPpm ?? CO2_ABNORMAL_PPM_DEFAULT,
       exposeMotion: config.exposeMotion === true,
+      useStream: config.disableStream !== true,
       baseUrl: config.baseUrl?.trim() || undefined,
     };
 
@@ -122,10 +138,79 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.log.info('Read-only mode is on.');
     }
     await this.poll();
+    // The poll stays on as a floor even with the stream running: a stream can fail
+    // silently (a rejected subscribe looks healthy), and the floor guarantees data
+    // is never more stale than one interval no matter what the stream does.
     this.pollTimer = setInterval(() => {
       void this.poll();
     }, this.settings.pollIntervalSeconds * 1000);
     this.pollTimer.unref();
+
+    if (this.settings.useStream) {
+      this.startStream();
+    }
+  }
+
+  private startStream(): void {
+    if (this.stream) {
+      return;
+    }
+    this.stream = new StreamClient(
+      {
+        // distinct, non-empty location ids from the devices we know about
+        locations: () => [
+          ...new Set([...this.devices.values()].map((d) => d.locationId).filter(Boolean)),
+        ],
+        negotiate: () => this.client.signalrNegotiate(),
+        // on every (re)connect, re-read everything: the stream only says a change
+        // happened, never what it was, so the baseline comes from REST.
+        resync: () => this.poll(),
+        activate: () => this.activateFeed(),
+        onChange: (deviceId) => {
+          void this.onStreamChange(deviceId);
+        },
+        onHealth: (up, detail) => {
+          if (up) {
+            this.log.info(`Live updates on (${detail}).`);
+          } else {
+            this.log.debug?.(`Live updates interrupted: ${detail}.`);
+          }
+        },
+      },
+      this.log,
+    );
+    this.stream.start();
+  }
+
+  /** Reading /priority per device is what actually starts the values feed. */
+  private async activateFeed(): Promise<void> {
+    for (const device of this.devices.values()) {
+      try {
+        await this.client.priority(device.mac);
+      } catch (error) {
+        this.log.debug?.(`Priority read failed for ${device.name}: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  /** A push arrived. Re-read the named device, or everything if it is unknown. */
+  private async onStreamChange(deviceId: string | undefined): Promise<void> {
+    const device = deviceId ? this.devices.get(normalizeMac(deviceId)) : undefined;
+    if (!device) {
+      await this.poll();
+      return;
+    }
+    if (this.syncing) {
+      return; // a read is already running; it will carry the change
+    }
+    this.syncing = true;
+    try {
+      await this.syncDevice(device);
+    } catch (error) {
+      this.reportPollError(error, device.name);
+    } finally {
+      this.syncing = false;
+    }
   }
 
   private async poll(): Promise<void> {
@@ -141,6 +226,9 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.log.warn('No thermostats found on this Resideo Connect account.');
       return;
     }
+
+    // Refresh the map the stream reads for its subscriptions and activations.
+    this.devices = new Map(devices.map((device) => [device.mac, device]));
 
     const seen = new Set<string>();
     // A partial failure must not look like a device going away, so pruning only
@@ -254,10 +342,12 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     if (cached) {
       cached.context = { ...cached.context, ...context };
       if (cached.displayName !== name) {
-        // The room was renamed on the account. Follow it, so a sensor does not keep
-        // a label the Resideo app no longer shows. HomeKit treats a name the user
-        // set themselves as their own, so this moves only accessories still on the
-        // name we gave them.
+        // The room was renamed on the account. Follow it so our record and the
+        // Homebridge UI stay truthful, and so a fresh HomeKit pairing gets the
+        // current name. Apple Home itself only accepts an accessory name once, at
+        // pairing, and ignores later changes - a tile already in a home keeps its
+        // name until the user changes it there. That is fine; this is not trying to
+        // reach into HomeKit, only to keep our own name honest.
         this.log.info(`Renaming ${cached.displayName} to ${name}.`);
         cached.displayName = name;
       }
@@ -308,6 +398,12 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;
     }
-    // stage 2 adds the stream worker, which needs tearing down here too.
+    this.stream?.stop();
+    this.stream = undefined;
   }
+}
+
+/** The MAC as discovery stores it: upper-case hex, no separators. */
+function normalizeMac(id: string): string {
+  return id.toUpperCase().replace(/[^0-9A-F]/g, '');
 }
