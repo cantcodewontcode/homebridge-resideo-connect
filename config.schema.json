@@ -49,6 +49,16 @@
         "title": "API base URL",
         "type": "string",
         "description": "Leave empty. Set this only if Resideo moves the API and an update is not out yet."
+      },
+      "hiddenDevices": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Managed from the Devices section above. Keys of accessories to hide."
+      },
+      "sensorOnlyThermostats": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Managed from the Devices section above. Thermostats exposed as sensors only."
       }
     }
   },

@@ -51,63 +51,106 @@ const FALLBACK_MAX_C = 38;
  * device would put a thing in the user's home that is not a thing in their house.
  */
 export class ThermostatAccessory {
-  private readonly thermostat: Service;
+  // In control mode this holds the Thermostat service; in sensor-only mode it is
+  // undefined and the temp/humidity readings live on their own sensor services
+  // instead. The CO2, air-quality and occupancy services are the same either way.
+  private thermostat?: Service;
+  private tempSensor?: Service;
+  private humiditySensor?: Service;
 
   constructor(
     private readonly platform: ResideoConnectPlatform,
     private readonly accessory: PlatformAccessory,
     private snapshot: ThermostatSnapshot,
+    private readonly controlEnabled = true,
   ) {
-    this.thermostat = this.accessory.getService(this.platform.Service.Thermostat)
-      ?? this.accessory.addService(this.platform.Service.Thermostat);
+    const { Service } = this.platform;
 
-    this.thermostat.setPrimaryService(true);
-    this.bindThermostat();
+    if (controlEnabled) {
+      // Full thermostat. Reconcile away any sensor-only services a previous
+      // configuration left behind, so a toggle back is clean after a restart.
+      this.dropService(Service.TemperatureSensor);
+      this.dropService(Service.HumiditySensor);
+      this.thermostat = this.accessory.getService(Service.Thermostat)
+        ?? this.accessory.addService(Service.Thermostat);
+      this.thermostat.setPrimaryService(true);
+      this.bindThermostat();
+    } else {
+      // Sensors only: the device's own readings, no control. This is the escape
+      // hatch for the Matter case, where the thermostat already appears in HomeKit
+      // natively and a second control tile would be a duplicate.
+      this.dropService(Service.Thermostat);
+      this.tempSensor = this.accessory.getService(Service.TemperatureSensor)
+        ?? this.accessory.addService(Service.TemperatureSensor, 'Temperature');
+      this.tempSensor.setPrimaryService(true);
+      this.humiditySensor = this.accessory.getService(Service.HumiditySensor)
+        ?? this.accessory.addService(Service.HumiditySensor, 'Humidity');
+      this.bindSensors();
+    }
+
     this.update(snapshot);
   }
 
   // --- wiring ------------------------------------------------------------
 
-  private bindThermostat(): void {
+  /** Sensor-only mode: expose the device's own temp and humidity, read only. */
+  private bindSensors(): void {
     const { Characteristic } = this.platform;
 
-    this.thermostat.getCharacteristic(Characteristic.CurrentTemperature)
+    this.tempSensor?.getCharacteristic(Characteristic.CurrentTemperature)
       .onGet(() => this.read(() => {
         const f = this.snapshot.shadow.DisplayedIndoorTemperature;
         return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
       }));
 
-    this.thermostat.getCharacteristic(Characteristic.CurrentRelativeHumidity)
+    this.humiditySensor?.getCharacteristic(Characteristic.CurrentRelativeHumidity)
+      .onGet(() => this.read(() => this.snapshot.shadow.DisplayedIndoorHumidity));
+  }
+
+  private bindThermostat(): void {
+    const { Characteristic } = this.platform;
+    const thermostat = this.thermostat;
+    if (!thermostat) {
+      return;
+    }
+
+    thermostat.getCharacteristic(Characteristic.CurrentTemperature)
+      .onGet(() => this.read(() => {
+        const f = this.snapshot.shadow.DisplayedIndoorTemperature;
+        return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
+      }));
+
+    thermostat.getCharacteristic(Characteristic.CurrentRelativeHumidity)
       .onGet(() => this.read(() => this.snapshot.shadow.DisplayedIndoorHumidity));
 
-    this.thermostat.getCharacteristic(Characteristic.CurrentHeatingCoolingState)
+    thermostat.getCharacteristic(Characteristic.CurrentHeatingCoolingState)
       .onGet(() => this.read(() =>
         currentStateFromOperationMode(this.snapshot.shadow.OperationStatus?.Mode)));
 
-    this.thermostat.getCharacteristic(Characteristic.TargetHeatingCoolingState)
+    thermostat.getCharacteristic(Characteristic.TargetHeatingCoolingState)
       .onGet(() => this.read(() =>
         targetStateFromSystemSwitch(this.snapshot.shadow.SystemSwitch)))
       .onSet((value) => this.onSetMode(value as number));
 
-    this.thermostat.getCharacteristic(Characteristic.TargetTemperature)
+    thermostat.getCharacteristic(Characteristic.TargetTemperature)
       .onGet(() => this.read(() => this.currentTargetCelsius()))
       .onSet((value) => this.onSetTargetTemperature(value as number));
 
-    this.thermostat.getCharacteristic(Characteristic.HeatingThresholdTemperature)
+    thermostat.getCharacteristic(Characteristic.HeatingThresholdTemperature)
       .onGet(() => this.read(() => {
         const f = this.snapshot.shadow.Setpoint?.HeatSetpoint;
         return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
       }))
       .onSet((value) => this.onSetHeating(value as number));
 
-    this.thermostat.getCharacteristic(Characteristic.CoolingThresholdTemperature)
+    thermostat.getCharacteristic(Characteristic.CoolingThresholdTemperature)
       .onGet(() => this.read(() => {
         const f = this.snapshot.shadow.Setpoint?.CoolSetpoint;
         return typeof f === 'number' ? fahrenheitToCelsius(f) : undefined;
       }))
       .onSet((value) => this.onSetCooling(value as number));
 
-    this.thermostat.getCharacteristic(Characteristic.TemperatureDisplayUnits)
+    thermostat.getCharacteristic(Characteristic.TemperatureDisplayUnits)
       .onGet(() => (this.snapshot.configuration.TemperatureUnits === 'C'
         ? this.platform.Characteristic.TemperatureDisplayUnits.CELSIUS
         : this.platform.Characteristic.TemperatureDisplayUnits.FAHRENHEIT));
@@ -277,40 +320,50 @@ export class ThermostatAccessory {
     const { shadow, configuration } = snapshot;
 
     this.updateInformation();
-    this.applyBounds();
 
-    this.thermostat.updateCharacteristic(
-      Characteristic.TargetHeatingCoolingState,
-      targetStateFromSystemSwitch(shadow.SystemSwitch),
-    );
-    this.thermostat.updateCharacteristic(
-      Characteristic.CurrentHeatingCoolingState,
-      currentStateFromOperationMode(shadow.OperationStatus?.Mode),
-    );
+    const indoorC = typeof shadow.DisplayedIndoorTemperature === 'number'
+      ? fahrenheitToCelsius(shadow.DisplayedIndoorTemperature)
+      : undefined;
 
-    this.pushNumber(this.thermostat, Characteristic.CurrentTemperature,
-      typeof shadow.DisplayedIndoorTemperature === 'number'
-        ? fahrenheitToCelsius(shadow.DisplayedIndoorTemperature)
-        : undefined);
-    this.pushNumber(this.thermostat, Characteristic.CurrentRelativeHumidity,
-      shadow.DisplayedIndoorHumidity);
-    this.pushNumber(this.thermostat, Characteristic.TargetTemperature,
-      this.currentTargetCelsius());
-    this.pushNumber(this.thermostat, Characteristic.HeatingThresholdTemperature,
-      typeof shadow.Setpoint?.HeatSetpoint === 'number'
-        ? fahrenheitToCelsius(shadow.Setpoint.HeatSetpoint)
-        : undefined);
-    this.pushNumber(this.thermostat, Characteristic.CoolingThresholdTemperature,
-      typeof shadow.Setpoint?.CoolSetpoint === 'number'
-        ? fahrenheitToCelsius(shadow.Setpoint.CoolSetpoint)
-        : undefined);
+    const thermostat = this.thermostat;
+    if (thermostat) {
+      this.applyBounds();
 
-    this.thermostat.updateCharacteristic(
-      Characteristic.TemperatureDisplayUnits,
-      configuration.TemperatureUnits === 'C'
-        ? Characteristic.TemperatureDisplayUnits.CELSIUS
-        : Characteristic.TemperatureDisplayUnits.FAHRENHEIT,
-    );
+      thermostat.updateCharacteristic(
+        Characteristic.TargetHeatingCoolingState,
+        targetStateFromSystemSwitch(shadow.SystemSwitch),
+      );
+      thermostat.updateCharacteristic(
+        Characteristic.CurrentHeatingCoolingState,
+        currentStateFromOperationMode(shadow.OperationStatus?.Mode),
+      );
+
+      this.pushNumber(thermostat, Characteristic.CurrentTemperature, indoorC);
+      this.pushNumber(thermostat, Characteristic.CurrentRelativeHumidity,
+        shadow.DisplayedIndoorHumidity);
+      this.pushNumber(thermostat, Characteristic.TargetTemperature,
+        this.currentTargetCelsius());
+      this.pushNumber(thermostat, Characteristic.HeatingThresholdTemperature,
+        typeof shadow.Setpoint?.HeatSetpoint === 'number'
+          ? fahrenheitToCelsius(shadow.Setpoint.HeatSetpoint)
+          : undefined);
+      this.pushNumber(thermostat, Characteristic.CoolingThresholdTemperature,
+        typeof shadow.Setpoint?.CoolSetpoint === 'number'
+          ? fahrenheitToCelsius(shadow.Setpoint.CoolSetpoint)
+          : undefined);
+
+      thermostat.updateCharacteristic(
+        Characteristic.TemperatureDisplayUnits,
+        configuration.TemperatureUnits === 'C'
+          ? Characteristic.TemperatureDisplayUnits.CELSIUS
+          : Characteristic.TemperatureDisplayUnits.FAHRENHEIT,
+      );
+    } else {
+      // Sensor-only: the same readings, on their own sensor services.
+      this.pushNumber(this.tempSensor, Characteristic.CurrentTemperature, indoorC);
+      this.pushNumber(this.humiditySensor, Characteristic.CurrentRelativeHumidity,
+        shadow.DisplayedIndoorHumidity);
+    }
 
     this.syncCarbonDioxide();
     this.syncAirQuality();
@@ -343,12 +396,16 @@ export class ThermostatAccessory {
    */
   private applyBounds(): void {
     const { Characteristic } = this.platform;
+    const thermostat = this.thermostat;
+    if (!thermostat) {
+      return;
+    }
     const config = this.snapshot.configuration;
 
     // Only the modes the equipment actually has. A heat-only system must not be
     // offered Cool in the Home app, and this comes from the device rather than
     // from a model table.
-    this.thermostat.getCharacteristic(Characteristic.TargetHeatingCoolingState)
+    thermostat.getCharacteristic(Characteristic.TargetHeatingCoolingState)
       .setProps({ validValues: validTargetStates(config.SystemSwitchCapabilities) });
 
     const heatMin = this.toCelsiusBound(config.MinimumHeatSetpointAllowed, FALLBACK_MIN_C, 'down');
@@ -358,11 +415,11 @@ export class ThermostatAccessory {
 
     // 0.5 C steps land on whole degrees Fahrenheit in the Home app, which is the
     // granularity the device actually has.
-    this.thermostat.getCharacteristic(Characteristic.HeatingThresholdTemperature)
+    thermostat.getCharacteristic(Characteristic.HeatingThresholdTemperature)
       .setProps({ minValue: heatMin, maxValue: heatMax, minStep: 0.5 });
-    this.thermostat.getCharacteristic(Characteristic.CoolingThresholdTemperature)
+    thermostat.getCharacteristic(Characteristic.CoolingThresholdTemperature)
       .setProps({ minValue: coolMin, maxValue: coolMax, minStep: 0.5 });
-    this.thermostat.getCharacteristic(Characteristic.TargetTemperature)
+    thermostat.getCharacteristic(Characteristic.TargetTemperature)
       .setProps({
         minValue: Math.min(heatMin, coolMin),
         maxValue: Math.max(heatMax, coolMax),
@@ -477,11 +534,11 @@ export class ThermostatAccessory {
   }
 
   private pushNumber(
-    service: Service,
+    service: Service | undefined,
     characteristic: Parameters<Service['updateCharacteristic']>[0],
     value: number | undefined,
   ): void {
-    if (value !== undefined) {
+    if (service && value !== undefined) {
       service.updateCharacteristic(characteristic, value);
     }
   }

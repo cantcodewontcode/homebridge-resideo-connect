@@ -39,6 +39,7 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
     this.tokens = new TokenManager(this.store, log);
 
     this.onRequest('/status', () => this.status());
+    this.onRequest('/inventory', () => this.inventory());
     this.onRequest('/sign-in', (payload) => this.signIn(payload));
     this.onRequest('/authorize-url', () => this.authorizeUrl());
     this.onRequest('/finish', (payload) => this.finish(payload));
@@ -53,6 +54,20 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
       signedIn: this.store.read() !== undefined,
       awaitingPaste: pending !== null,
     };
+  }
+
+  // The device list the running plugin writes after each poll. The UI cannot
+  // discover devices itself: a second API client would rotate the shared refresh
+  // token and strand the plugin. Empty until the plugin has polled once.
+  inventory() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const file = path.join(this.homebridgeStoragePath, 'resideo-connect-inventory.json');
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return { thermostats: [], sensors: [], updatedAt: null };
+    }
   }
 
   /**

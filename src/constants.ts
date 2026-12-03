@@ -58,3 +58,7 @@ export const AUTH0_CLIENT_BROWSER = 'eyJuYW1lIjoiYXV0aDAuanMtdWxwIiwidmVyc2lvbiI
 // database name; a wrong value is rejected rather than defaulted.
 export const AUTH0_TENANT = 'resideo-prod';
 export const AUTH0_CONNECTION = 'Username-Password-Authentication';
+
+// Discovered-device list the plugin writes for the settings UI to read. The UI
+// cannot discover devices itself without rotating the shared token.
+export const INVENTORY_FILENAME = 'resideo-connect-inventory.json';

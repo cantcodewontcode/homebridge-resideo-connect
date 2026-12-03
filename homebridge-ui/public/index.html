@@ -1,5 +1,7 @@
 <div id="status" class="mb-3"></div>
 
+<div id="customize" class="mb-3" style="display: none;"></div>
+
 <div id="signin" style="display: none;">
   <p class="small mb-2">
     Password sign-in. Resideo's current sign-in page usually refuses this, in which
@@ -118,9 +120,11 @@
             homebridge.hideSpinner();
           }
         });
+        await renderCustomize();
         return;
       }
 
+      el('customize').style.display = 'none';
       el('status').innerHTML = '<div class="alert alert-info mb-0">Not signed in.</div>';
       await showSteps();
     };
@@ -198,6 +202,97 @@
         homebridge.hideSpinner();
       }
     });
+
+    // --- per-device customization ---------------------------------------
+
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+    // The plugin's own config block, created if this is a first run.
+    const loadBlock = async () => {
+      const blocks = await homebridge.getPluginConfig();
+      let block = blocks.find((b) => b && b.platform === 'ResideoConnect');
+      if (!block) {
+        block = { platform: 'ResideoConnect' };
+        blocks.push(block);
+      }
+      return { blocks, block };
+    };
+
+    const renderCustomize = async () => {
+      const box = el('customize');
+      let inventory;
+      try {
+        inventory = await homebridge.request('/inventory');
+      } catch {
+        box.style.display = 'none';
+        return;
+      }
+      const thermostats = inventory.thermostats || [];
+      const sensors = inventory.sensors || [];
+      if (thermostats.length === 0 && sensors.length === 0) {
+        box.innerHTML = '<div class="text-muted small">Your devices appear here once'
+          + ' Homebridge has run with this plugin. Restart Homebridge if you just signed in.</div>';
+        box.style.display = 'block';
+        return;
+      }
+
+      const { block } = await loadBlock();
+      const hidden = new Set(block.hiddenDevices || []);
+      const sensorOnly = new Set(block.sensorOnlyThermostats || []);
+
+      const thermostatRows = thermostats.map((t) => {
+        const mode = hidden.has(t.key) ? 'hidden' : (sensorOnly.has(t.key) ? 'sensors' : 'full');
+        return '<div class="form-group mb-2">'
+          + '<label class="small mb-1">' + esc(t.name) + '</label>'
+          + '<select class="form-control form-control-sm" data-kind="thermostat" data-key="' + esc(t.key) + '">'
+          + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full control</option>'
+          + '<option value="sensors"' + (mode === 'sensors' ? ' selected' : '') + '>Sensors only (no control)</option>'
+          + '<option value="hidden"' + (mode === 'hidden' ? ' selected' : '') + '>Hidden</option>'
+          + '</select></div>';
+      }).join('');
+
+      const sensorRows = sensors.map((s) => {
+        const on = !hidden.has(s.key);
+        return '<div class="form-check mb-1">'
+          + '<input class="form-check-input" type="checkbox" data-kind="sensor" data-key="' + esc(s.key) + '"'
+          + ' id="s_' + esc(s.key) + '"' + (on ? ' checked' : '') + '>'
+          + '<label class="form-check-label small" for="s_' + esc(s.key) + '">' + esc(s.name) + '</label>'
+          + '</div>';
+      }).join('');
+
+      box.innerHTML =
+        '<h5 class="mb-2">Devices</h5>'
+        + (thermostatRows ? '<div class="mb-2">' + thermostatRows + '</div>' : '')
+        + (sensorRows ? '<div class="mb-1"><div class="small text-muted mb-1">Room sensors</div>' + sensorRows + '</div>' : '')
+        + '<div id="customize-note" class="text-muted small mt-2">Changes are saved to the'
+        + ' config. Restart Homebridge to apply them.</div>';
+      box.style.display = 'block';
+
+      const save = async () => {
+        const { blocks, block: current } = await loadBlock();
+        const hide = [];
+        const sensorsOnly = [];
+        box.querySelectorAll('[data-kind="thermostat"]').forEach((sel) => {
+          if (sel.value === 'hidden') hide.push(sel.dataset.key);
+          else if (sel.value === 'sensors') sensorsOnly.push(sel.dataset.key);
+        });
+        box.querySelectorAll('[data-kind="sensor"]').forEach((cb) => {
+          if (!cb.checked) hide.push(cb.dataset.key);
+        });
+        if (hide.length) current.hiddenDevices = hide; else delete current.hiddenDevices;
+        if (sensorsOnly.length) current.sensorOnlyThermostats = sensorsOnly; else delete current.sensorOnlyThermostats;
+        await homebridge.updatePluginConfig(blocks);
+        await homebridge.savePluginConfig();
+        homebridge.toast.success('Saved. Restart Homebridge to apply.');
+      };
+
+      box.querySelectorAll('[data-kind]').forEach((control) => {
+        control.addEventListener('change', () => {
+          void save().catch((error) => showError(error.message));
+        });
+      });
+    };
 
     homebridge.showSpinner();
     try {
