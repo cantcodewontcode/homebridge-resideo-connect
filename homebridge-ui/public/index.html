@@ -294,76 +294,115 @@
         return;
       }
 
-      const draw = async () => {
-        const { block } = await loadBlock();
-        const devices = block.devices && typeof block.devices === 'object' ? block.devices : {};
-        const cfgFor = (key) => (devices[key] && typeof devices[key] === 'object' ? devices[key] : {});
-        const modeOf = (c) => c.mode || 'full';
-        const occOf = (c) => c.occupancy || 'occupancy';
-        const featOn = (c, k) => c[k] !== false;
+      const byKey = {};
+      for (const dev of all) byKey[dev.key] = dev;
 
+      // In-memory source of truth. The host config is written on change but never
+      // read back mid-session: getPluginConfig returns stale data right after a
+      // save, which was snapping controls back to their old value.
+      const { block: initial } = await loadBlock();
+      const model = (initial.devices && typeof initial.devices === 'object')
+        ? JSON.parse(JSON.stringify(initial.devices)) : {};
+
+      const persist = async () => {
+        const { blocks, block } = await loadBlock();
+        const clean = {};
+        for (const k of Object.keys(model)) {
+          if (model[k] && Object.keys(model[k]).length) clean[k] = model[k];
+        }
+        if (Object.keys(clean).length) block.devices = clean; else delete block.devices;
+        await homebridge.updatePluginConfig(blocks);
+        await homebridge.savePluginConfig();
+      };
+
+      const edit = (key, patch) => {
+        const entry = Object.assign({}, model[key] || {}, patch);
+        if (entry.enabled !== false) delete entry.enabled;
+        if (!entry.mode || entry.mode === 'full') delete entry.mode;
+        if (!entry.occupancy || entry.occupancy === 'occupancy') delete entry.occupancy;
+        for (const f of ['co2', 'airQuality', 'temperature', 'humidity', 'battery']) {
+          if (entry[f] !== false) delete entry[f];
+        }
+        model[key] = entry;
+      };
+
+      // A room sensor with every piece turned off has nothing to show, so it hides
+      // itself. A thermostat always has its control, so this does not apply to it.
+      const sensorHasAPiece = (dev) => {
+        const c = model[dev.key] || {};
+        const has = new Set(dev.features || []);
+        for (const k of ['temperature', 'humidity', 'battery']) {
+          if (has.has(k) && c[k] !== false) return true;
+        }
+        if (has.has('occupancy') && (c.occupancy || 'occupancy') !== 'off') return true;
+        return false;
+      };
+
+      const draw = () => {
         let html = '<div class="rc-section-title">Devices</div>';
 
         for (const dev of all) {
-          const c = cfgFor(dev.key);
+          const c = model[dev.key] || {};
           const has = new Set(dev.features || []);
           const isThermostat = dev.kind === 'thermostat';
           const enabled = c.enabled !== false;
-          const mode = modeOf(c);
+          const mode = c.mode || 'full';
 
-          let sub = '';
-          if (isThermostat) {
-            sub = '<select class="rc-mode" data-key="' + esc(dev.key) + '" data-role="mode">'
-              + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full functionality</option>'
-              + '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>Thermostat control only</option>'
-              + '<option value="sensor"' + (mode === 'sensor' ? ' selected' : '') + '>Room sensor mode</option>'
-              + '</select>';
-          }
+          let bodyInner = '<div class="rc-row"><label>Enabled</label>'
+            + sw(enabled, 'data-key="' + esc(dev.key) + '" data-role="enabled"') + '</div>';
 
-          const rows = [];
-          const toggleRow = (key, label) => rows.push(
-            '<div class="rc-row"><label>' + esc(label) + '</label>'
-            + sw(featOn(c, key), 'data-key="' + esc(dev.key) + '" data-role="feat" data-feat="' + key + '"')
-            + '</div>');
-
-          if (isThermostat) {
-            if (mode === 'sensor') {
-              toggleRow('temperature', 'Temperature');
-              toggleRow('humidity', 'Humidity');
+          // Everything else is only relevant when the device is on.
+          if (enabled) {
+            if (isThermostat) {
+              bodyInner += '<div style="margin-top:8px"></div>'
+                + '<select class="rc-mode" data-key="' + esc(dev.key) + '" data-role="mode">'
+                + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full functionality</option>'
+                + '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>Thermostat control only</option>'
+                + '<option value="sensor"' + (mode === 'sensor' ? ' selected' : '') + '>Room sensor mode</option>'
+                + '</select>';
             }
-            if (mode !== 'control') {
-              for (const f of THERMOSTAT_EXTRAS) if (has.has(f.key)) toggleRow(f.key, f.label);
-            }
-          } else {
-            for (const f of SENSOR_PIECES) if (has.has(f.key)) toggleRow(f.key, f.label);
-          }
 
-          if (has.has('occupancy') && !(isThermostat && mode === 'control')) {
-            const occ = occOf(c);
-            rows.push('<div class="rc-row"><label>Occupancy</label>'
-              + '<select class="rc-occ" data-key="' + esc(dev.key) + '" data-role="occ">'
-              + OCC_OPTIONS.map(function (o) { return '<option value="' + o[0] + '"' + (occ === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
-              + '</select></div>');
+            const rows = [];
+            const toggleRow = (key, label) => rows.push(
+              '<div class="rc-row"><label>' + esc(label) + '</label>'
+              + sw(c[key] !== false, 'data-key="' + esc(dev.key) + '" data-role="feat" data-feat="' + key + '"')
+              + '</div>');
+
+            if (isThermostat) {
+              if (mode === 'sensor') {
+                toggleRow('temperature', 'Temperature');
+                toggleRow('humidity', 'Humidity');
+              }
+              if (mode !== 'control') {
+                for (const f of THERMOSTAT_EXTRAS) if (has.has(f.key)) toggleRow(f.key, f.label);
+              }
+            } else {
+              for (const f of SENSOR_PIECES) if (has.has(f.key)) toggleRow(f.key, f.label);
+            }
+
+            if (has.has('occupancy') && !(isThermostat && mode === 'control')) {
+              const occ = c.occupancy || 'occupancy';
+              rows.push('<div class="rc-row"><label>Occupancy</label>'
+                + '<select class="rc-occ" data-key="' + esc(dev.key) + '" data-role="occ">'
+                + OCC_OPTIONS.map(function (o) { return '<option value="' + o[0] + '"' + (occ === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
+                + '</select></div>');
+            }
+            bodyInner += rows.join('');
           }
 
           const badge = !enabled
-            ? '<span class="rc-badge off">Hidden</span>'
-            : (Object.keys(c).length ? '<span class="rc-badge mod">Modified</span>' : '<span class="rc-badge">On</span>');
+            ? '<span class="rc-badge off">Disabled</span>'
+            : (Object.keys(c).length ? '<span class="rc-badge mod">Customized settings</span>' : '<span class="rc-badge">Default settings</span>');
           const open = expanded.has(dev.key);
-          const subtitle = isThermostat ? 'Thermostat' : 'Room sensor';
 
           html += '<div class="rc-card" data-card="' + esc(dev.key) + '">'
             + '<div class="rc-head" data-role="toggle" data-key="' + esc(dev.key) + '">'
-            + '<div class="rc-title"><h4>' + esc(dev.name) + '</h4><p>' + subtitle + '</p></div>'
+            + '<div class="rc-title"><h4>' + esc(dev.name) + '</h4><p>' + (isThermostat ? 'Thermostat' : 'Room sensor') + '</p></div>'
             + badge
             + '<span class="rc-caret' + (open ? ' open' : '') + '">&#9654;</span>'
             + '</div>'
-            + '<div class="rc-body' + (open ? '' : ' rc-collapsed') + '">'
-            + '<div class="rc-row"><label>Enabled</label>'
-            + sw(enabled, 'data-key="' + esc(dev.key) + '" data-role="enabled"') + '</div>'
-            + (isThermostat ? '<div style="margin-top:8px"></div>' + sub : '')
-            + rows.join('')
-            + '</div></div>';
+            + '<div class="rc-body' + (open ? '' : ' rc-collapsed') + '">' + bodyInner + '</div>'
+            + '</div>';
         }
 
         html += '<div class="rc-note">Changes save to the config. Restart Homebridge to apply them.</div>';
@@ -372,27 +411,15 @@
         wire();
       };
 
-      const save = async (mutate) => {
-        const { blocks, block } = await loadBlock();
-        const devices = block.devices && typeof block.devices === 'object' ? block.devices : {};
-        mutate(devices);
-        for (const k of Object.keys(devices)) {
-          if (!devices[k] || Object.keys(devices[k]).length === 0) delete devices[k];
+      const change = async (fn, toast) => {
+        fn();
+        try {
+          await persist();
+          if (toast) homebridge.toast.success('Saved. Restart to apply.');
+        } catch (e) {
+          showError(e.message);
         }
-        if (Object.keys(devices).length) block.devices = devices; else delete block.devices;
-        await homebridge.updatePluginConfig(blocks);
-        await homebridge.savePluginConfig();
-      };
-
-      const edit = (devices, key, patch) => {
-        const entry = Object.assign({}, devices[key] || {}, patch);
-        if (entry.enabled !== false) delete entry.enabled;
-        if (!entry.mode || entry.mode === 'full') delete entry.mode;
-        if (!entry.occupancy || entry.occupancy === 'occupancy') delete entry.occupancy;
-        for (const f of ['co2', 'airQuality', 'temperature', 'humidity', 'battery']) {
-          if (entry[f] !== false) delete entry[f];
-        }
-        devices[key] = entry;
+        draw();
       };
 
       function wire() {
@@ -405,48 +432,32 @@
             card.querySelector('.rc-caret').classList.toggle('open');
           });
         });
-
         box.querySelectorAll('[data-role="mode"]').forEach(function (sel) {
-          sel.addEventListener('change', async function () {
-            await save(function (d) { edit(d, sel.dataset.key, { mode: sel.value }); });
-            await draw();
-          });
+          sel.addEventListener('change', function () { void change(function () { edit(sel.dataset.key, { mode: sel.value }); }); });
         });
-
         box.querySelectorAll('[data-role="occ"]').forEach(function (sel) {
-          sel.addEventListener('change', function () {
-            void save(function (d) { edit(d, sel.dataset.key, { occupancy: sel.value }); })
-              .then(function () { homebridge.toast.success('Saved. Restart to apply.'); })
-              .catch(function (e) { showError(e.message); });
-          });
+          sel.addEventListener('change', function () { void change(function () { edit(sel.dataset.key, { occupancy: sel.value }); }, true); });
         });
-
         box.querySelectorAll('[data-role="enabled"] input').forEach(function (cb) {
-          cb.addEventListener('change', async function () {
+          cb.addEventListener('change', function () {
             const key = cb.closest('[data-role="enabled"]').dataset.key;
-            await save(function (d) { edit(d, key, { enabled: cb.checked }); });
-            await draw();
+            void change(function () { edit(key, { enabled: cb.checked }); });
           });
         });
-
         box.querySelectorAll('[data-role="feat"] input').forEach(function (cb) {
-          cb.addEventListener('change', async function () {
+          cb.addEventListener('change', function () {
             const wrap = cb.closest('[data-role="feat"]');
             const key = wrap.dataset.key;
-            const feat = wrap.dataset.feat;
-            await save(function (d) {
-              edit(d, key, { [feat]: cb.checked });
-              const card = box.querySelector('[data-card="' + CSS.escape(key) + '"]');
-              const anyOn = [...card.querySelectorAll('[data-role="feat"] input')].some(function (x) { return x.checked; })
-                || [...card.querySelectorAll('[data-role="occ"]')].some(function (s) { return s.value !== 'off'; });
-              if (!anyOn) edit(d, key, { enabled: false });
+            void change(function () {
+              edit(key, { [wrap.dataset.feat]: cb.checked });
+              const dev = byKey[key];
+              if (dev && dev.kind === 'sensor' && !sensorHasAPiece(dev)) edit(key, { enabled: false });
             });
-            await draw();
           });
         });
       }
 
-      await draw();
+      draw();
     };
 
 
