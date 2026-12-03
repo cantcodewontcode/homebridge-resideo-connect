@@ -13,6 +13,7 @@
   .rc-caret.open { transform: rotate(90deg); }
   .rc-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid #dee2e6; }
   .rc-body.rc-collapsed { display: none; }
+  .rc-extra.rc-disabled { opacity: .4; pointer-events: none; }
   .rc-row { display: flex; align-items: center; justify-content: space-between;
     min-height: 32px; }
   .rc-row + .rc-row { border-top: 1px solid #ededed; }
@@ -273,9 +274,9 @@
 
     const expanded = new Set();
 
-    const sw = (checked, data) =>
+    const sw = (checked, data, disabled) =>
       '<label class="rc-switch"><input type="checkbox"' + (checked ? ' checked' : '')
-      + ' ' + data + '><span class="rc-slider"></span></label>';
+      + (disabled ? ' disabled' : '') + ' ' + data + '><span class="rc-slider"></span></label>';
 
     const renderCustomize = async () => {
       const box = el('customize');
@@ -310,7 +311,11 @@
         for (const k of Object.keys(model)) {
           if (model[k] && Object.keys(model[k]).length) clean[k] = model[k];
         }
-        if (Object.keys(clean).length) block.devices = clean; else delete block.devices;
+        // Always assign, never delete. savePluginConfig merges: a deleted key
+        // keeps its old value on disk, so dropping a device entry by deletion
+        // leaves it stranded (a re-enabled device stays disabled). Writing {}
+        // overwrites it.
+        block.devices = clean;
         await homebridge.updatePluginConfig(blocks);
         await homebridge.savePluginConfig();
       };
@@ -351,44 +356,46 @@
           let bodyInner = '<div class="rc-row"><label>Enabled</label>'
             + sw(enabled, 'data-key="' + esc(dev.key) + '" data-role="enabled"') + '</div>';
 
-          // Everything else is only relevant when the device is on.
-          if (enabled) {
-            if (isThermostat) {
-              bodyInner += '<div style="margin-top:8px"></div>'
-                + '<select class="rc-mode" data-key="' + esc(dev.key) + '" data-role="mode">'
-                + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full functionality</option>'
-                + '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>Thermostat control only</option>'
-                + '<option value="sensor"' + (mode === 'sensor' ? ' selected' : '') + '>Room sensor mode</option>'
-                + '</select>';
-            }
-
-            const rows = [];
-            const toggleRow = (key, label) => rows.push(
-              '<div class="rc-row"><label>' + esc(label) + '</label>'
-              + sw(c[key] !== false, 'data-key="' + esc(dev.key) + '" data-role="feat" data-feat="' + key + '"')
-              + '</div>');
-
-            if (isThermostat) {
-              if (mode === 'sensor') {
-                toggleRow('temperature', 'Temperature');
-                toggleRow('humidity', 'Humidity');
-              }
-              if (mode !== 'control') {
-                for (const f of THERMOSTAT_EXTRAS) if (has.has(f.key)) toggleRow(f.key, f.label);
-              }
-            } else {
-              for (const f of SENSOR_PIECES) if (has.has(f.key)) toggleRow(f.key, f.label);
-            }
-
-            if (has.has('occupancy') && !(isThermostat && mode === 'control')) {
-              const occ = c.occupancy || 'occupancy';
-              rows.push('<div class="rc-row"><label>Occupancy</label>'
-                + '<select class="rc-occ" data-key="' + esc(dev.key) + '" data-role="occ">'
-                + OCC_OPTIONS.map(function (o) { return '<option value="' + o[0] + '"' + (occ === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
-                + '</select></div>');
-            }
-            bodyInner += rows.join('');
+          // The rest stays on screen when the device is off, greyed and inert, so
+          // the user can see what they are turning back on.
+          const off = enabled ? '' : ' disabled';
+          let extra = '';
+          if (isThermostat) {
+            extra += '<div style="margin-top:8px"></div>'
+              + '<select class="rc-mode" data-key="' + esc(dev.key) + '" data-role="mode"' + off + '>'
+              + '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>Full functionality</option>'
+              + '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>Thermostat control only</option>'
+              + '<option value="sensor"' + (mode === 'sensor' ? ' selected' : '') + '>Room sensor mode</option>'
+              + '</select>';
           }
+
+          const rows = [];
+          const toggleRow = (key, label) => rows.push(
+            '<div class="rc-row"><label>' + esc(label) + '</label>'
+            + sw(c[key] !== false, 'data-key="' + esc(dev.key) + '" data-role="feat" data-feat="' + key + '"', !enabled)
+            + '</div>');
+
+          if (isThermostat) {
+            if (mode === 'sensor') {
+              toggleRow('temperature', 'Temperature');
+              toggleRow('humidity', 'Humidity');
+            }
+            if (mode !== 'control') {
+              for (const f of THERMOSTAT_EXTRAS) if (has.has(f.key)) toggleRow(f.key, f.label);
+            }
+          } else {
+            for (const f of SENSOR_PIECES) if (has.has(f.key)) toggleRow(f.key, f.label);
+          }
+
+          if (has.has('occupancy') && !(isThermostat && mode === 'control')) {
+            const occ = c.occupancy || 'occupancy';
+            rows.push('<div class="rc-row"><label>Occupancy</label>'
+              + '<select class="rc-occ" data-key="' + esc(dev.key) + '" data-role="occ"' + off + '>'
+              + OCC_OPTIONS.map(function (o) { return '<option value="' + o[0] + '"' + (occ === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
+              + '</select></div>');
+          }
+          extra += rows.join('');
+          bodyInner += '<div class="rc-extra' + (enabled ? '' : ' rc-disabled') + '">' + extra + '</div>';
 
           const badge = !enabled
             ? '<span class="rc-badge off">Disabled</span>'
@@ -438,13 +445,13 @@
         box.querySelectorAll('[data-role="occ"]').forEach(function (sel) {
           sel.addEventListener('change', function () { void change(function () { edit(sel.dataset.key, { occupancy: sel.value }); }, true); });
         });
-        box.querySelectorAll('[data-role="enabled"] input').forEach(function (cb) {
+        box.querySelectorAll('[data-role="enabled"]').forEach(function (cb) {
           cb.addEventListener('change', function () {
             const key = cb.closest('[data-role="enabled"]').dataset.key;
             void change(function () { edit(key, { enabled: cb.checked }); });
           });
         });
-        box.querySelectorAll('[data-role="feat"] input').forEach(function (cb) {
+        box.querySelectorAll('[data-role="feat"]').forEach(function (cb) {
           cb.addEventListener('change', function () {
             const wrap = cb.closest('[data-role="feat"]');
             const key = wrap.dataset.key;
