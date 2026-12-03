@@ -11,11 +11,18 @@ export const AUTH0_CLIENT_ID = 'SRmiA7CaYi1JgivDZdzzoZu4X5VBogGt';
 export const AUTH0_AUDIENCE = 'https://resideo-prod.auth0.com/api/v2/';
 export const AUTH0_SCOPE = 'openid profile email offline_access';
 
-// The app's own custom scheme, fixed in its Auth0 client registration. A desktop
-// browser cannot follow it, which is why sign-in is authorize-and-paste: there is
-// no redirect back to the Homebridge UI available at any price.
+// The https twin of the app's iOS custom scheme. Both are registered callbacks on
+// the Auth0 client (verified 2026-12-03: an unlisted redirect_uri is bounced to
+// myid.resideo.com/auth-error, this one proceeds to login). We use the https one
+// because a desktop browser CAN follow it: after sign-in it lands on this URL -
+// a harmless 404 page - with ?code=&state= in the address bar, where the user can
+// read it. The custom scheme produced the same code but behind a redirect no
+// desktop browser can follow, which is what forced the old devtools paste.
+//
+// The redirect_uri sent at the token exchange must match the one sent at
+// /authorize exactly, so this single constant feeds both.
 export const AUTH0_REDIRECT_URI =
-  'com.resideo.firstalert://login.resideo.com/ios/com.resideo.firstalert/callback';
+  'https://login.resideo.com/ios/com.resideo.firstalert/callback';
 
 // Auth0 telemetry header the app sends. Auth0 accepts the exchange without it, but
 // sending what the app sends keeps our traffic unremarkable.

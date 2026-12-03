@@ -23,7 +23,13 @@ test('the authorize URL carries what Auth0 needs', () => {
   // offline_access is what yields a refresh token. Without it the plugin would
   // need re-authorizing every hour.
   assert.match(params.get('scope'), /offline_access/);
-  assert.ok(params.get('redirect_uri').startsWith('com.resideo.firstalert://'));
+  // The https twin of the app's custom scheme. A desktop browser can follow it,
+  // so the code lands in the address bar rather than behind an un-followable
+  // custom-scheme redirect. Both are registered callbacks on the Auth0 client.
+  assert.equal(
+    params.get('redirect_uri'),
+    'https://login.resideo.com/ios/com.resideo.firstalert/callback',
+  );
 });
 
 test('verifier and state are fresh every time', () => {

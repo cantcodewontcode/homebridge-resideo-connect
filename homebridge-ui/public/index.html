@@ -37,53 +37,29 @@
     </li>
 
     <li class="mb-3">
-      Copy the address Resideo redirects you to. It starts
-      <code>com.resideo.firstalert://</code>
-      <div class="alert alert-warning small mt-2 mb-2">
-        <strong>The browser will appear to do nothing</strong> when you submit your
-        password, or will show an error. That is what success looks like: the
-        address cannot be opened by a browser, only by the Resideo app.
-      </div>
-      <div class="text-muted small">
-        It is <strong>not</strong> in the address bar. To read it, in Chrome:
-        <ol class="pl-3 mt-1 mb-1">
-          <li>Open developer tools (Option-Command-I) before signing in, and
-              select Network.</li>
-          <li>Tick <strong>Preserve log</strong>.</li>
-          <li>Sign in. Find the row named <code>resume</code>, in red.</li>
-          <li>Open it, and under Response Headers copy the whole
-              <code>Location</code> value.</li>
-        </ol>
-      </div>
-      <div class="text-muted small">
-        Chrome is worth using here. Safari and Firefox complete the sign-in too,
-        but can abandon it silently if they offer a passkey first.
+      After you sign in, Resideo sends you to a page that says
+      <strong>Not found</strong>. That is expected. The address bar now holds a
+      link starting <code>https://login.resideo.com/ios/</code> — copy the whole
+      address.
+      <div class="text-muted small mt-2">
+        If Resideo offers a passkey and it stalls, use your password, or the
+        &ldquo;Email me a code&rdquo; option. Both reach the same address.
       </div>
     </li>
 
     <li class="mb-2">
       Paste it here.
       <textarea id="pasted" class="form-control mt-2" rows="3"
-                placeholder="com.resideo.firstalert://..." spellcheck="false"></textarea>
+                placeholder="https://login.resideo.com/ios/..." spellcheck="false"></textarea>
       <button type="button" id="finish" class="btn btn-primary btn-sm mt-2">Finish sign-in</button>
     </li>
   </ol>
 
-  <div class="alert alert-warning small">
-    <strong>Do not use a private window</strong>, and allow cookies for
-    <code>login.resideo.com</code>. Resideo's sign-in keeps your progress in a
-    cookie, and without it the page clears your email and then reports an expired
-    session. Safari's private browsing is known to do this.
-    <div class="mt-2">
-      Use one tab. Each attempt replaces the last at Resideo's end, so an earlier
-      attempt left open invalidates the one you are using.
-    </div>
-  </div>
-
   <div class="text-muted small">
-    If sign-in fails, or Resideo says it could not find your session,
-    <a href="#" id="restart">start a fresh attempt</a> rather than reloading the
-    page or going back.
+    Use one tab. Each attempt replaces the last at Resideo's end, so if your email
+    clears or Resideo says your session expired,
+    <a href="#" id="restart">start a fresh attempt</a> rather than reloading or
+    going back.
   </div>
   <div class="text-muted small mt-2">
     <a href="#" id="toggle">Sign in with a password instead</a>
