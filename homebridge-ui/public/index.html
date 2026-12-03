@@ -128,6 +128,7 @@
             homebridge.hideSpinner();
           }
         });
+        await ensurePlatformConfig();
         await renderCustomize();
         return;
       }
@@ -185,6 +186,25 @@
         blocks.push(block);
       }
       return { blocks, block };
+    };
+
+    // Homebridge only starts a platform that has a block in config.json. Sign-in
+    // stores the token but never touches config.json, so without this a fresh
+    // install has no block: the platform never loads, no devices appear, and the
+    // UI loops on "set up". Write the block the first time we are signed in.
+    const ensurePlatformConfig = async () => {
+      const blocks = await homebridge.getPluginConfig();
+      const block = blocks.find((b) => b && b.platform === 'ResideoConnect');
+      if (block && block.name) {
+        return;
+      }
+      if (!block) {
+        blocks.push({ platform: 'ResideoConnect', name: 'Resideo Connect' });
+      } else {
+        block.name = 'Resideo Connect';
+      }
+      await homebridge.updatePluginConfig(blocks);
+      await homebridge.savePluginConfig();
     };
 
     // Feature metadata. Only features the device actually reports (from the

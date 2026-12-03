@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.9.1] - 2026-12-03
+## [0.9.2] - 2026-12-03
 
 First public release. Directly tested on the ElitePRO S1200, and built to work with any Resideo Connect thermostat and its room sensors by exposing whatever each device reports.
 
