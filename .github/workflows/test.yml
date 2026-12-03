@@ -1,0 +1,61 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+
+  package:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Verify tarball contents
+        run: |
+          node -e '
+            const { execSync } = require("node:child_process");
+            const meta = JSON.parse(execSync("npm pack --dry-run --json").toString());
+            const files = meta[0].files.map((f) => f.path);
+            const stray = files.filter((f) =>
+              f.startsWith("src/") ||
+              f.startsWith("docs/") ||
+              f.startsWith("test/") ||
+              f.startsWith(".github/") ||
+              f === "CLAUDE.md" ||
+              f === ".npmrc" ||
+              f === "tsconfig.json" ||
+              f === "eslint.config.mjs" ||
+              (f.endsWith(".md") && f !== "README.md" && f !== "CHANGELOG.md")
+            );
+            const required = ["dist/index.js", "package.json", "config.schema.json"];
+            const missing = required.filter((r) => !files.includes(r));
+            const hasUi = files.some((f) => f.startsWith("homebridge-ui/"));
+            let bad = false;
+            if (stray.length) { console.error("Tarball would ship files it must not:", stray); bad = true; }
+            if (missing.length) { console.error("Tarball is missing required files:", missing); bad = true; }
+            if (!hasUi) { console.error("Tarball is missing homebridge-ui/"); bad = true; }
+            if (bad) process.exit(1);
+            console.log(`Tarball OK: ${files.length} files.`);
+          '
