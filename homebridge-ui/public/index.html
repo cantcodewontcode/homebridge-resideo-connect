@@ -1,6 +1,10 @@
 <div id="status" class="mb-3"></div>
 
 <div id="signin" style="display: none;">
+  <p class="small mb-2">
+    Password sign-in. Resideo's current sign-in page usually refuses this, in which
+    case the browser steps open automatically.
+  </p>
   <div class="form-group mb-2">
     <label for="email" class="small mb-1">Resideo Connect email</label>
     <input type="email" id="email" class="form-control form-control-sm"
@@ -15,17 +19,9 @@
   <div class="text-muted small mt-2">
     Your password is sent to Resideo to get an access token. It is not saved.
   </div>
-  <div class="text-muted small mt-2">
-    <a href="#" id="toggle">Sign in with a browser instead</a>
-  </div>
 </div>
 
 <div id="steps" style="display: none;">
-  <hr>
-  <p class="small mb-2">
-    Browser sign-in. Use this if Resideo asks for a captcha, if your account uses
-    two-factor authentication, or if the form above will not go through.
-  </p>
   <ol class="pl-3 mb-2">
     <li class="mb-3">
       <!-- A real link, not a scripted window.open(). Safari blocks a popup opened
@@ -64,11 +60,20 @@
     </li>
   </ol>
 
+  <div class="alert alert-warning small">
+    <strong>Use one browser tab, and a private window.</strong> Each attempt
+    replaces the last one at Resideo's end, so a second tab — or an earlier
+    attempt left open — invalidates the one you are using and Resideo says your
+    session expired.
+  </div>
+
   <div class="text-muted small">
-    Use the link above once per attempt. If sign-in fails, or Resideo says it
-    could not find your session,
+    If sign-in fails, or Resideo says it could not find your session,
     <a href="#" id="restart">start a fresh attempt</a> rather than reloading the
     page or going back.
+  </div>
+  <div class="text-muted small mt-2">
+    <a href="#" id="toggle">Sign in with a password instead</a>
   </div>
 </div>
 
@@ -97,7 +102,6 @@
     let stepsReady = false;
     const showSteps = async () => {
       el('steps').style.display = 'block';
-      el('toggle').style.display = 'none';
       if (!stepsReady) {
         await newAttempt();
         stepsReady = true;
@@ -113,6 +117,7 @@
         el('signin').style.display = 'none';
         el('steps').style.display = 'none';
         el('password').value = '';
+        el('toggle').style.display = 'inline';
         el('signout').addEventListener('click', async () => {
           homebridge.showSpinner();
           try {
@@ -128,20 +133,14 @@
       }
 
       el('status').innerHTML = '<div class="alert alert-info mb-0">Not signed in.</div>';
-      el('signin').style.display = 'block';
+      await showSteps();
     };
 
-    el('toggle').addEventListener('click', async (event) => {
+    el('toggle').addEventListener('click', (event) => {
       event.preventDefault();
-      homebridge.showSpinner();
-      try {
-        await showSteps();
-        showError('');
-      } catch (error) {
-        showError(error.message);
-      } finally {
-        homebridge.hideSpinner();
-      }
+      el('signin').style.display = 'block';
+      el('toggle').style.display = 'none';
+      el('email').focus();
     });
 
     el('submit').addEventListener('click', async () => {
@@ -163,11 +162,8 @@
         // leaving the user pressing a button that will keep failing.
         if (error.error && error.error.blocked) {
           el('password').value = '';
-          try {
-            await showSteps();
-          } catch (stepsError) {
-            showError(`${error.message} ${stepsError.message}`);
-          }
+          el('signin').style.display = 'none';
+          el('toggle').style.display = 'inline';
         }
       } finally {
         homebridge.hideSpinner();

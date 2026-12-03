@@ -249,6 +249,21 @@ export async function passwordLogin(email: string, password: string): Promise<Lo
     throw new LoginError('Resideo sign-in did not start a login session.', true);
   }
 
+  // Auth0 serves New Universal Login under /u/. Verified 2026-12-03: this tenant
+  // does, so everything below this line is unreachable in production and is kept
+  // only because the endpoints it drives are what the tenant would fall back to.
+  //
+  // This check has to be here rather than at the `_csrf` test below, because the
+  // legacy /login endpoint still answers and still sets that cookie on a New ULP
+  // tenant. Without it the flow walks all the way to /usernamepassword/login and
+  // reports Auth0's own "Invalid state", which blames the wrong thing entirely.
+  if (new URL(loginPage).pathname.startsWith('/u/')) {
+    throw new LoginError(
+      'Resideo\'s sign-in page does not accept a password from outside a browser. Use browser sign-in below.',
+      true,
+    );
+  }
+
   // 2. Load the login page, for its CSRF cookie and nothing else.
   const page = await follow(jar, `${AUTH0_BASE}/login?state=${encodeURIComponent(auth0State)}`, {
     method: 'GET',
