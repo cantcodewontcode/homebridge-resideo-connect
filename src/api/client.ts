@@ -17,6 +17,14 @@ import type {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+// Reads retry a transient network failure a couple of times before giving up. The
+// Resideo API drops the odd connection, and one failed read among the three a sync
+// fires in parallel would otherwise abort the whole sync for that poll.
+const READ_RETRIES = 2;
+const READ_RETRY_BASE_MS = 600;
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 // globalDeviceType is an internal codename - Flycatcher_T10, Denali_S1200 - and
 // contains no word like "thermostat", so there is nothing to match positively on.
 // Deny-list what we know is not a thermostat and let a wrong guess 404.
@@ -26,6 +34,23 @@ const NON_THERMOSTAT_HINTS = [
 
 /** The endpoint may have moved rather than failed. Indistinguishable from an outage. */
 export class ServiceUnavailableError extends Error {}
+
+/** A network-level failure - dropped connection, DNS, TLS, timeout. Worth a retry. */
+class TransientError extends Error {}
+
+/**
+ * undici reports a connection failure as a bare "fetch failed"; the real syscall is
+ * on error.cause. Surface it so a flaky link is diagnosable from the log.
+ */
+function describeFetchError(error: unknown): string {
+  const err = error as { name?: string; message?: string; cause?: { code?: string } };
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+    return 'request timed out';
+  }
+  const code = err?.cause?.code;
+  const base = err?.message || 'fetch failed';
+  return code ? `${base} (${code})` : base;
+}
 
 export class ResideoClient {
   private readonly baseUrl: string;
@@ -259,17 +284,29 @@ export class ResideoClient {
   }
 
   private async get<T>(path: string): Promise<T> {
-    // On a 401, refresh once and retry once. A second 401 is not a stale token.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await this.tokens.accessToken(attempt > 0);
-      const response = await this.send(path, token);
+    // Retry a transient network drop a few times; a single dropped read is common on
+    // this API and must not fail the whole sync. HTTP errors are not retried here.
+    for (let net = 0; ; net += 1) {
+      try {
+        // On a 401, refresh once and retry once. A second 401 is not a stale token.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const token = await this.tokens.accessToken(attempt > 0);
+          const response = await this.send(path, token);
 
-      if (response.status === 401 && attempt === 0) {
-        continue;
+          if (response.status === 401 && attempt === 0) {
+            continue;
+          }
+          return await this.unwrap<T>(response, path);
+        }
+        throw new NeedsReauthError('Resideo kept rejecting the access token. Authorize again in the plugin settings.');
+      } catch (error) {
+        if (error instanceof TransientError && net < READ_RETRIES) {
+          await delay(READ_RETRY_BASE_MS * (net + 1));
+          continue;
+        }
+        throw error;
       }
-      return this.unwrap<T>(response, path);
     }
-    throw new NeedsReauthError('Resideo kept rejecting the access token. Authorize again in the plugin settings.');
   }
 
   private async send(path: string, token: string): Promise<Response> {
@@ -284,7 +321,7 @@ export class ResideoClient {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
-      throw new Error(`${path}: ${(error as Error).message}`);
+      throw new TransientError(`${path}: ${describeFetchError(error)}`);
     }
   }
 

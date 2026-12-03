@@ -479,12 +479,14 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     const existing = this.handlers.get(uuid);
 
     if (existing instanceof ThermostatAccessory) {
-      existing.update(snapshot);
+      this.buildAndPersist(uuid, () => existing.update(snapshot));
       return uuid;
     }
 
     const accessory = this.adopt(uuid, device.name, { mac: device.mac });
-    this.handlers.set(uuid, new ThermostatAccessory(this, accessory, snapshot));
+    this.buildAndPersist(uuid, () => {
+      this.handlers.set(uuid, new ThermostatAccessory(this, accessory, snapshot));
+    });
     return uuid;
   }
 
@@ -509,7 +511,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     const existing = this.handlers.get(uuid);
 
     if (existing instanceof RoomSensorAccessory) {
-      existing.update(snapshot);
+      this.buildAndPersist(uuid, () => existing.update(snapshot));
       return uuid;
     }
 
@@ -517,8 +519,30 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     // by its room, and the two can differ when a sensor keeps the name it was first
     // paired under while the room is renamed around it.
     const accessory = this.adopt(uuid, name, { serial });
-    this.handlers.set(uuid, new RoomSensorAccessory(this, accessory, snapshot));
+    this.buildAndPersist(uuid, () => {
+      this.handlers.set(uuid, new RoomSensorAccessory(this, accessory, snapshot));
+    });
     return uuid;
+  }
+
+  /**
+   * Run a build or update that may add or drop services, and write the accessory
+   * back to Homebridge's cache when its service set changed.
+   *
+   * A handler adds services (the thermostat's CO2 and air-quality sensors, a room
+   * sensor's tiles) in its constructor and in update(), which run AFTER adopt() has
+   * already registered or persisted the accessory. Without this, those services
+   * live only in memory: they never reach cachedAccessories, so a restart loses
+   * them and HomeKit never sees them. The thermostat's air sensors did exactly that.
+   */
+  private buildAndPersist(uuid: string, build: () => void): void {
+    const accessory = this.restored.get(uuid);
+    const before = serviceSignature(accessory);
+    build();
+    const after = this.restored.get(uuid);
+    if (after && serviceSignature(after) !== before) {
+      this.api.updatePlatformAccessories([after]);
+    }
   }
 
   /** Restore from homebridge's cache if it is there, otherwise register a new one. */
@@ -593,6 +617,17 @@ interface ManifestEntry {
   name: string;
   kind: 'thermostat' | 'sensor';
   features: string[];
+}
+
+/** A stable fingerprint of an accessory's services, to detect add/drop/swap. */
+function serviceSignature(accessory: PlatformAccessory | undefined): string {
+  if (!accessory) {
+    return '';
+  }
+  return accessory.services
+    .map((service) => `${service.UUID}/${service.subtype ?? ''}`)
+    .sort()
+    .join(',');
 }
 
 /** Which of the thermostat's presence-tracked features carry data this poll. */
