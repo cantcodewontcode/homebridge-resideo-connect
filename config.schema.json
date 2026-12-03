@@ -1,0 +1,61 @@
+{
+  "pluginAlias": "ResideoConnect",
+  "pluginType": "platform",
+  "singular": false,
+  "headerDisplay": "Sign in under the plugin's own settings page. Your password is entered on Resideo's login page, never here.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "Resideo Connect",
+        "required": true
+      },
+      "exposeMotion": {
+        "title": "Add motion sensors",
+        "type": "boolean",
+        "default": false,
+        "description": "Occupancy is reported either way. Motion reacts instantly; occupancy stays on for a timeout after movement stops."
+      },
+      "co2AbnormalPpm": {
+        "title": "CO2 alert level (ppm)",
+        "type": "integer",
+        "default": 1000,
+        "minimum": 400,
+        "maximum": 5000,
+        "description": "Where HomeKit starts reporting CO2 as abnormal. 1000 is the start of Honeywell's own medium band."
+      },
+      "readOnly": {
+        "title": "Read-only",
+        "type": "boolean",
+        "default": false,
+        "description": "Report everything, change nothing. The thermostat cannot be controlled from HomeKit while this is on."
+      },
+      "pollIntervalSeconds": {
+        "title": "Poll interval (seconds)",
+        "type": "integer",
+        "default": 300,
+        "minimum": 300,
+        "description": "Values below 300 are raised to 300."
+      },
+      "baseUrl": {
+        "title": "API base URL",
+        "type": "string",
+        "description": "Leave empty. Set this only if Resideo moves the API and an update is not out yet."
+      }
+    }
+  },
+  "layout": [
+    "name",
+    "exposeMotion",
+    "co2AbnormalPpm",
+    {
+      "type": "fieldset",
+      "title": "Advanced",
+      "expandable": true,
+      "expanded": false,
+      "items": ["readOnly", "pollIntervalSeconds", "baseUrl"]
+    }
+  ]
+}

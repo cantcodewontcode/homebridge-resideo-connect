@@ -1,0 +1,39 @@
+# macOS junk files
+._*
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Git
+.git
+.gitignore
+.github/
+
+# Source. Only the compiled dist/ ships; tsc output is what Homebridge loads.
+src/
+tsconfig.json
+eslint.config.mjs
+
+# Tests
+test/
+coverage/
+.nyc_output
+
+# Logs
+*.log
+npm-debug.log*
+
+# Backup files
+*.bak
+*~
+
+# Markdown: only the published docs ship. .npmignore overrides .gitignore
+# ENTIRELY, so docs/ must be excluded here too or it leaks into the tarball.
+*.md
+!README.md
+!CHANGELOG.md
+docs/
+
+# Captured device payloads
+*.payload.json
+fixtures/live/
