@@ -44,8 +44,6 @@ import {
 import { FEATURES_FILENAME, INVENTORY_FILENAME } from './constants';
 
 export interface ResideoConnectConfig extends PlatformConfig {
-  // block every write. on while developing against a live house.
-  readOnly?: boolean;
   pollIntervalSeconds?: number;
   co2AbnormalPpm?: number;
   // the push stream is on by default; the poll stays underneath it as a floor.
@@ -67,7 +65,6 @@ export interface ResideoConnectConfig extends PlatformConfig {
 }
 
 export interface Settings {
-  readOnly: boolean;
   pollIntervalSeconds: number;
   co2AbnormalPpm: number;
   useStream: boolean;
@@ -153,7 +150,6 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       : DEFAULT_TOLERANCE_MS / 60_000;
 
     const settings: Settings = {
-      readOnly: config.readOnly === true,
       pollIntervalSeconds,
       co2AbnormalPpm: config.co2AbnormalPpm ?? CO2_ABNORMAL_PPM_DEFAULT,
       useStream: config.disableStream !== true,
@@ -200,9 +196,6 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    if (this.settings.readOnly) {
-      this.log.info('Read-only mode is on.');
-    }
     this.loadFeatureState();
     await this.poll();
     // The poll stays on as a floor even with the stream running: a stream can fail
@@ -286,17 +279,11 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Send write commands for one thermostat, then read the state back.
-   *
-   * Read-only is enforced here as a backstop as well as at the characteristic, so
-   * no path can write while it is on. The read-back matters because a 202 is only
-   * an acknowledgement; the stream usually confirms a real change sooner with a
-   * push, and this covers the rest.
+   * Send write commands for one thermostat, then read the state back. The read-back
+   * matters because a 202 is only an acknowledgement; the stream usually confirms a
+   * real change sooner with a push, and this covers the rest.
    */
   async writeThermostat(mac: string, commands: Command[]): Promise<void> {
-    if (this.settings.readOnly) {
-      throw new Error('Read-only mode is on.');
-    }
     for (const command of commands) {
       await this.client.put(mac, command.command, command.body);
     }

@@ -159,18 +159,6 @@ export class ThermostatAccessory {
         : this.platform.Characteristic.TemperatureDisplayUnits.FAHRENHEIT));
   }
 
-  /**
-   * In read-only mode a write is refused rather than accepted-and-ignored, so
-   * HomeKit reverts the control to the real value instead of showing one the house
-   * is not at.
-   */
-  private refuseWrite(what: string): never {
-    this.platform.log.warn(`Ignored a ${what} change: read-only mode is on.`);
-    throw new this.platform.api.hap.HapStatusError(
-      this.platform.api.hap.HAPStatus.READ_ONLY_CHARACTERISTIC,
-    );
-  }
-
   // --- writes ------------------------------------------------------------
 
   // The desired state accumulated from HomeKit, flushed as one write after the
@@ -180,17 +168,11 @@ export class ThermostatAccessory {
   private writeTimer?: NodeJS.Timeout;
 
   private onSetMode(state: number): void {
-    if (this.platform.settings.readOnly) {
-      this.refuseWrite('mode');
-    }
     this.pending.mode = state;
     this.scheduleWrite();
   }
 
   private onSetTargetTemperature(celsius: number): void {
-    if (this.platform.settings.readOnly) {
-      this.refuseWrite('setpoint');
-    }
     // TargetTemperature is the single-setpoint control, meaningful only in Heat or
     // Cool. In Auto the two threshold characteristics are the control, so a
     // TargetTemperature write there is ignored and the next read reverts it.
@@ -205,17 +187,11 @@ export class ThermostatAccessory {
   }
 
   private onSetHeating(celsius: number): void {
-    if (this.platform.settings.readOnly) {
-      this.refuseWrite('heating threshold');
-    }
     this.pending.heatF = setpointToWholeFahrenheit(celsius);
     this.scheduleWrite();
   }
 
   private onSetCooling(celsius: number): void {
-    if (this.platform.settings.readOnly) {
-      this.refuseWrite('cooling threshold');
-    }
     this.pending.coolF = setpointToWholeFahrenheit(celsius);
     this.scheduleWrite();
   }

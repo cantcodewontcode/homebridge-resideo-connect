@@ -84,7 +84,6 @@ Only the data points a device actually reports are shown. If a thermostat starts
 
 Advanced settings:
 
-* **Read-only** — report everything, change nothing. The thermostat cannot be controlled from HomeKit while this is on.
 * **CO2 alert level** — where HomeKit starts reporting CO2 as abnormal.
 * **Poll interval** — a fallback floor; live updates normally arrive in seconds over the push stream.
 * **Feature change tolerance** — how long a reading must appear or disappear before its HomeKit tile is added or removed.

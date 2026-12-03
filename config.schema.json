@@ -20,12 +20,6 @@
         "maximum": 5000,
         "description": "Where HomeKit starts reporting CO2 as abnormal. 1000 is the start of Honeywell's own medium band."
       },
-      "readOnly": {
-        "title": "Read-only",
-        "type": "boolean",
-        "default": false,
-        "description": "Report everything, change nothing. The thermostat cannot be controlled from HomeKit while this is on."
-      },
       "pollIntervalSeconds": {
         "title": "Poll interval (seconds)",
         "type": "integer",
@@ -76,7 +70,6 @@
       "expandable": true,
       "expanded": false,
       "items": [
-        "readOnly",
         "pollIntervalSeconds",
         "disableStream",
         "featureToleranceMinutes",
