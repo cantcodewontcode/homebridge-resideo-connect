@@ -10,6 +10,11 @@ export const POLL_FLOOR_SECONDS = 300;
 // start of Honeywell's own "Medium" air quality band.
 export const CO2_ABNORMAL_PPM_DEFAULT = 1000;
 
+// A single 503 is almost always a transient blip, so it is logged quietly. Only
+// after this many polls in a row come back 503 do we warn that Resideo may be down
+// or the API may have moved - the one thing a user might need to act on.
+export const UNAVAILABLE_ESCALATE_AFTER = 3;
+
 // How long to wait after the last HomeKit change before writing, so a slider drag
 // becomes one write at its final value rather than a burst along the way.
 export const WRITE_DEBOUNCE_MS = 1500;

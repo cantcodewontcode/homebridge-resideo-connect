@@ -39,6 +39,7 @@ import {
   PLATFORM_NAME,
   PLUGIN_NAME,
   POLL_FLOOR_SECONDS,
+  UNAVAILABLE_ESCALATE_AFTER,
   WRITE_READBACK_MS,
 } from './settings';
 import { FEATURES_FILENAME, INVENTORY_FILENAME } from './constants';
@@ -90,6 +91,10 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
 
   private pollTimer?: NodeJS.Timeout;
   private stream?: StreamClient;
+
+  // Consecutive polls that came back 503. A lone blip stays quiet; a run of them
+  // escalates to a warning once. Reset to 0 by any fully successful poll.
+  private unavailableStreak = 0;
 
   // The devices from the last discovery, keyed by MAC. The stream reads this to
   // know which locations to subscribe to and which devices to activate, and to
@@ -340,6 +345,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     }
 
     if (complete) {
+      this.unavailableStreak = 0;
       this.saveFeatureState();
       this.writeManifest();
       this.prune(seen);
@@ -583,7 +589,16 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       return;
     }
     if (error instanceof ServiceUnavailableError) {
-      this.log.warn(`${where}${error.message}`);
+      // One 503 is almost always a transient blip. Keep it quiet; only warn, once,
+      // when they pile up - a persistent 503 is the "it may have moved" signal.
+      this.unavailableStreak += 1;
+      this.log.debug?.(`${where}${error.message}`);
+      if (this.unavailableStreak === UNAVAILABLE_ESCALATE_AFTER) {
+        this.log.warn(
+          'Resideo has returned 503 for several polls in a row. It may be down, or the '
+          + 'API may have moved - if the Resideo Connect app still works, it moved.',
+        );
+      }
       return;
     }
     this.log.error(`${where}${(error as Error).message}`);

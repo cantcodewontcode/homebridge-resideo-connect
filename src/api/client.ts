@@ -240,7 +240,7 @@ export class ResideoClient {
         throw new Error(`${command}: HTTP 400. ${detail.slice(0, 300)}`);
       }
       if (response.status === 503) {
-        throw new ServiceUnavailableError(`${command}: HTTP 503. Resideo may be down, or the API may have moved.`);
+        throw new ServiceUnavailableError(`${command}: HTTP 503 (service unavailable).`);
       }
       throw new Error(`${command}: HTTP ${response.status}.`);
     }
@@ -273,7 +273,7 @@ export class ResideoClient {
         continue;
       }
       if (response.status === 503) {
-        throw new ServiceUnavailableError('SignalR negotiate: HTTP 503. The push host may have moved.');
+        throw new ServiceUnavailableError('SignalR negotiate: HTTP 503 (service unavailable).');
       }
       if (!response.ok) {
         throw new Error(`SignalR negotiate: HTTP ${response.status}.`);
@@ -331,9 +331,7 @@ export class ResideoClient {
     }
 
     if (response.status === 503) {
-      throw new ServiceUnavailableError(
-        `${path}: HTTP 503. Resideo may be down, or the API may have moved - if the Resideo Connect app still works, it moved.`,
-      );
+      throw new ServiceUnavailableError(`${path}: HTTP 503 (service unavailable).`);
     }
     if (response.status === 429) {
       throw new Error(`${path}: rate limited (429). Backing off.`);
