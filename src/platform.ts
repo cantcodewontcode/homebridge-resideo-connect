@@ -596,7 +596,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       if (this.unavailableStreak === UNAVAILABLE_ESCALATE_AFTER) {
         this.log.warn(
           'Resideo has returned 503 for several polls in a row. It may be down, or the '
-          + 'API may have moved - if the Resideo Connect app still works, it moved.',
+          + 'API may have moved.',
         );
       }
       return;

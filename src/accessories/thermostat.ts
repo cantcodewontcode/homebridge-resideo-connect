@@ -217,12 +217,14 @@ export class ThermostatAccessory {
     this.pending = {};
     const { shadow, configuration, device } = this.snapshot;
     const commands: Command[] = [];
+    const changes: string[] = [];
 
     if (pending.mode !== undefined) {
       const value = systemSwitchFromTargetState(pending.mode) as SystemSwitchValue;
       const capable = configuration.SystemSwitchCapabilities?.includes(value) ?? true;
       if (capable && value !== shadow.SystemSwitch) {
         commands.push(systemSwitch(value));
+        changes.push(`mode ${value}`);
       }
     }
 
@@ -247,9 +249,11 @@ export class ThermostatAccessory {
 
     if (heatF !== undefined && heatF !== shadow.Setpoint?.HeatSetpoint) {
       commands.push(heatSetpoint(heatF, WRITE_HOLD));
+      changes.push(`heat setpoint ${heatF}°F`);
     }
     if (coolF !== undefined && coolF !== shadow.Setpoint?.CoolSetpoint) {
       commands.push(coolSetpoint(coolF, WRITE_HOLD));
+      changes.push(`cool setpoint ${coolF}°F`);
     }
 
     if (commands.length === 0) {
@@ -258,6 +262,7 @@ export class ThermostatAccessory {
 
     try {
       await this.platform.writeThermostat(device.mac, commands);
+      this.platform.log.info(`${device.name}: set ${changes.join(', ')} from HomeKit.`);
     } catch (error) {
       this.platform.log.error(`Could not update ${device.name}: ${(error as Error).message}`);
       // Pull the real state back so HomeKit does not keep showing a change that
