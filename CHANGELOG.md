@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.4] - 2026-12-07
+
+### Fixed
+- Declare the `supports-hap` transport keyword, and move the config schema's `required` to the object-level array form, satisfying the Homebridge verification checks.
+
 ## [0.9.3] - 2026-12-07
 
 ### Added

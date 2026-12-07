@@ -5,12 +5,14 @@
   "singular": false,
   "schema": {
     "type": "object",
+    "required": [
+      "name"
+    ],
     "properties": {
       "name": {
         "title": "Name",
         "type": "string",
-        "default": "Resideo Connect",
-        "required": true
+        "default": "Resideo Connect"
       },
       "co2AbnormalPpm": {
         "title": "CO2 alert level (ppm)",
