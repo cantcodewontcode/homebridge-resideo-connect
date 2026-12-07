@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.3] - 2026-12-07
+
+### Added
+- A "Copy a diagnostic for a bug report" button in the settings page. It captures a snapshot of your devices with serials, names, MACs and network details already replaced with placeholders.
+- Thermostat changes made from HomeKit are now logged to the console.
+
+### Changed
+- A brief Resideo 503 is logged quietly now; the warning that the service may be down or moved appears only if it persists across several polls.
+
 ## [0.9.2] - 2026-12-03
 
 First public release. Directly tested on the ElitePRO S1200, and built to work with any Resideo Connect thermostat and its room sensors by exposing whatever each device reports.
