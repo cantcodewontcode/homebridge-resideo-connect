@@ -39,6 +39,7 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
 
     this.onRequest('/status', () => this.status());
     this.onRequest('/inventory', () => this.inventory());
+    this.onRequest('/diagnostic', () => this.diagnostic());
     this.onRequest('/authorize-url', () => this.authorizeUrl());
     this.onRequest('/finish', (payload) => this.finish(payload));
     this.onRequest('/sign-out', () => this.signOut());
@@ -65,6 +66,20 @@ class ResideoConnectUiServer extends HomebridgePluginUiServer {
       return JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
       return { thermostats: [], sensors: [], updatedAt: null };
+    }
+  }
+
+  // The last poll's payloads, already redacted by the plugin before being written
+  // to disk. For a bug report. The UI never fetches from Resideo itself - a second
+  // API client would rotate the shared token out from under the running plugin.
+  diagnostic() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const file = path.join(this.homebridgeStoragePath, 'resideo-connect-capture.json');
+    try {
+      return { snapshot: fs.readFileSync(file, 'utf8') };
+    } catch {
+      return { snapshot: null };
     }
   }
 

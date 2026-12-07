@@ -37,6 +37,16 @@
 
 <div id="customize" class="mb-3" style="display: none;"></div>
 
+<div id="diagnostic" class="mb-3" style="display: none;">
+  <button type="button" id="diagBtn" class="btn btn-secondary btn-sm">Copy a diagnostic for a bug report</button>
+  <div class="text-muted small mt-2">
+    A snapshot of your devices to paste into a GitHub issue. Serials, names, MACs and
+    network details are already replaced with placeholders, and nothing is written to the log.
+  </div>
+  <textarea id="diagOut" class="form-control mt-2" rows="10" readonly spellcheck="false"
+            style="display: none; font-family: monospace; font-size: 12px;"></textarea>
+</div>
+
 <div id="steps" style="display: none;">
   <ol class="pl-3 mb-2">
     <li class="mb-3">
@@ -130,10 +140,12 @@
         });
         await ensurePlatformConfig();
         await renderCustomize();
+        el('diagnostic').style.display = 'block';
         return;
       }
 
       el('customize').style.display = 'none';
+      el('diagnostic').style.display = 'none';
       el('status').innerHTML = '<div class="alert alert-info mb-0">Not signed in.</div>';
       await showSteps();
     };
@@ -420,6 +432,30 @@
       draw();
     };
 
+
+    // Shows the plugin's redacted snapshot and copies it. The snapshot is written by
+    // the running plugin; the UI only reads it.
+    el('diagBtn').addEventListener('click', async () => {
+      const out = el('diagOut');
+      try {
+        const { snapshot } = await homebridge.request('/diagnostic');
+        out.value = snapshot
+          || 'No snapshot yet. Restart Homebridge and let it poll once, then try again.';
+        out.style.display = 'block';
+        out.focus();
+        out.select();
+        if (snapshot) {
+          try {
+            await navigator.clipboard.writeText(snapshot);
+            homebridge.toast.success('Diagnostic copied. Paste it into your bug report.');
+          } catch {
+            homebridge.toast.success('Diagnostic ready. Copy it from the box below.');
+          }
+        }
+      } catch (error) {
+        showError(error.message);
+      }
+    });
 
     homebridge.showSpinner();
     try {

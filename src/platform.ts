@@ -42,7 +42,8 @@ import {
   UNAVAILABLE_ESCALATE_AFTER,
   WRITE_READBACK_MS,
 } from './settings';
-import { FEATURES_FILENAME, INVENTORY_FILENAME } from './constants';
+import { CAPTURE_FILENAME, FEATURES_FILENAME, INVENTORY_FILENAME } from './constants';
+import { redact } from './redact';
 
 export interface ResideoConnectConfig extends PlatformConfig {
   pollIntervalSeconds?: number;
@@ -109,6 +110,10 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
   // shared token out from under the running plugin).
   private manifestThermostats: ManifestEntry[] = [];
   private manifestSensors: ManifestEntry[] = [];
+
+  // Raw payloads from the last poll, redacted and written to disk for the "copy a
+  // diagnostic" button. Accumulated per device, reset each poll.
+  private capture: Array<Record<string, unknown>> = [];
 
   // Per-device-feature presence over time, for the tolerance window. Loaded from
   // disk on start and written back after each poll, so a restart does not reset
@@ -332,6 +337,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
 
     this.manifestThermostats = [];
     this.manifestSensors = [];
+    this.capture = [];
 
     for (const device of devices) {
       try {
@@ -348,6 +354,7 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.unavailableStreak = 0;
       this.saveFeatureState();
       this.writeManifest();
+      this.writeCapture();
       this.prune(seen);
     }
   }
@@ -392,6 +399,24 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
     }
   }
 
+  // The last poll's raw payloads, redacted, for the "copy a diagnostic" button.
+  // Redacted before it touches disk, so no raw serials or names are stored.
+  private writeCapture(): void {
+    const payload = JSON.stringify(
+      redact({ updatedAt: new Date().toISOString(), devices: this.capture }),
+      null,
+      2,
+    );
+    const path = join(this.api.user.storagePath(), CAPTURE_FILENAME);
+    try {
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, payload, 'utf8');
+      renameSync(tmp, path);
+    } catch (error) {
+      this.log.debug?.(`Could not write the diagnostic snapshot: ${(error as Error).message}`);
+    }
+  }
+
   /**
    * One device, one set of reads.
    *
@@ -405,6 +430,9 @@ export class ResideoConnectPlatform implements DynamicPlatformPlugin {
       this.client.configuration(device.mac),
       this.client.rooms(device.mac),
     ]);
+
+    // Keep the raw payloads for the redacted diagnostic snapshot.
+    this.capture.push({ mac: device.mac, name: device.name, shadow, configuration, rooms });
 
     // The thermostat's own sensor lives in the room InbuiltSensorState names,
     // which is 0 on everything seen so far but is not assumed to be.

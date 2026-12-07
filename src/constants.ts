@@ -66,3 +66,7 @@ export const INVENTORY_FILENAME = 'resideo-connect-inventory.json';
 // Per-feature presence history for the tolerance window. Plugin-written, in the
 // Homebridge storage directory like the token and inventory files.
 export const FEATURES_FILENAME = 'resideo-connect-features.json';
+
+// Redacted snapshot of the last poll's raw payloads, for a bug report. Written
+// already redacted (see redact.ts), so no raw serials or names sit on disk.
+export const CAPTURE_FILENAME = 'resideo-connect-capture.json';
