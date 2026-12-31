@@ -1,5 +1,7 @@
 # Resideo Connect for Homebridge
 
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-resideo-connect.json&style=flat&logo=homebridge&logoColor=white&label=)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
+
 Homebridge plugin for Resideo Connect (formerly called First Alert), which brings Honeywell Home and Resideo thermostats, and their wireless room sensors, into HomeKit.
 
 
